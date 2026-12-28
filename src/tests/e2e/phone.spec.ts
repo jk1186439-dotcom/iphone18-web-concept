@@ -445,3 +445,81 @@ test('round4: switcher swipe-close+undo anchor, close current, empty home, recen
   await expect(page.getByTestId('home-screen')).toBeVisible();
   await expect(page.getByTestId('app-switcher')).toHaveCount(0);
 });
+
+test('round5: music seek/repeat-off end/shuffle history/queue toggle/island fallback', async ({ page }) => {
+  await unlock(page); await openApp(page, 'music');
+  const music = () => page.evaluate(() => (window as unknown as { __PHONE_STATE__: { music: { track: number; pos: number; playing: boolean; repeat: string; shuffle: boolean } } }).__PHONE_STATE__.music);
+  // 队列当前曲语义 + 点当前曲切换播放
+  await expect(page.locator('[data-pick-track="0"]')).toHaveAttribute('aria-current', 'true');
+  await expect(page.locator('[data-pick-track="0"]')).toContainText('已暂停');
+  // seek（暂停态）提交后 pos 精确，valuetext 更新
+  const seek = page.getByTestId('music-seek');
+  await seek.evaluate((el: HTMLInputElement) => { el.value = '100'; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); });
+  expect((await music()).pos).toBe(100);
+  await expect(page.getByTestId('music-seek')).toHaveAttribute('aria-valuetext', '1:40 / 3:34');
+  // 上一首 pos>3 重播本首
+  await page.locator('[data-track="-1"]').click();
+  expect((await music()).pos).toBe(0); expect((await music()).track).toBe(0);
+  // 点当前曲播放 -> 岛 music；暂停 -> 岛回落 idle
+  await page.locator('[data-pick-track="0"]').click();
+  expect((await music()).playing).toBe(true);
+  await expect(page.getByTestId('island')).toHaveAttribute('aria-label', /music/);
+  await page.getByTestId('play-btn').click();
+  expect((await music()).playing).toBe(false);
+  await expect(page.getByTestId('island')).toHaveAttribute('aria-label', /idle/);
+  // repeat all->one->off，末曲播完停队尾 paused pos=dur
+  await page.getByTestId('music-repeat').click(); expect((await music()).repeat).toBe('one');
+  await page.getByTestId('music-repeat').click(); expect((await music()).repeat).toBe('off');
+  await page.locator('[data-pick-track="2"]').click();
+  await page.getByTestId('music-seek').evaluate((el: HTMLInputElement) => { el.value = '242'; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); });
+  await page.waitForTimeout(1600);
+  const end = await music();
+  expect(end.playing).toBe(false); expect(end.pos).toBe(243); expect(end.track).toBe(2);
+  // 队尾再播放从头；随机下一首不重复、上一首回历史
+  await page.getByTestId('play-btn').click();
+  expect((await music()).pos).toBeLessThan(3);
+  await page.getByTestId('music-shuffle').click();
+  await expect(page.getByTestId('music-shuffle')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('[data-track="1"]').click();
+  const shuffled = (await music()).track; expect(shuffled).not.toBe(2);
+  await page.locator('[data-track="-1"]').click();
+  expect((await music()).track).toBe(2);
+});
+
+test('round5: dirty storage healed, no ghost playback, reset dialog a11y + hard reset', async ({ page }) => {
+  await page.evaluate(() => {
+    localStorage.setItem('phone18:music', JSON.stringify({ track: 9, pos: 999, playing: true, repeat: 'bogus', shuffle: 'yes' }));
+    localStorage.setItem('phone18:settings', JSON.stringify({ theme: 'bogus', speed: 999, reduced: 'x', sound: 1 }));
+    localStorage.setItem('phone18:control-center', JSON.stringify({ wifi: false, bt: false, flight: true, focus: true, torch: true, timer: false, rec: false, bright: 30, vol: 10 }));
+  });
+  await page.reload();
+  const st = await page.evaluate(() => (window as unknown as { __PHONE_STATE__: { music: { track: number; pos: number; playing: boolean; repeat: string; shuffle: boolean }; settings: { theme: string; speed: number } } }).__PHONE_STATE__);
+  expect(st.music).toMatchObject({ track: 0, pos: 0, playing: false, repeat: 'all', shuffle: false });
+  expect(st.settings.theme).toBe('light'); expect(st.settings.speed).toBe(1);
+  await unlock(page); await openApp(page, 'settings');
+  // 弹窗：aria-modal、焦点移入取消、Tab trap、Esc 关闭并恢复焦点
+  await page.getByTestId('reset-data').click();
+  const dlg = page.getByTestId('reset-dialog');
+  await expect(dlg).toHaveAttribute('aria-modal', 'true');
+  await expect(page.locator('[data-cancel-reset]')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.locator('[data-confirm-reset]')).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(page.locator('[data-cancel-reset]')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('reset-dialog')).toHaveCount(0);
+  await expect(page.getByTestId('reset-data')).toBeFocused();
+  // 确认重置：回主屏、cc/recent/music 全部恢复默认
+  await page.getByTestId('reset-data').click();
+  await page.locator('[data-confirm-reset]').click();
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  await expect(page.locator('.toast')).toContainText('已恢复初始数据');
+  const after = await page.evaluate(() => ({
+    cc: JSON.parse(localStorage.getItem('phone18:control-center')!),
+    recent: JSON.parse(localStorage.getItem('phone18:recent')!),
+    music: JSON.parse(localStorage.getItem('phone18:music')!),
+  }));
+  expect(after.cc).toMatchObject({ wifi: true, bt: true, flight: false, focus: false, torch: false, bright: 72 });
+  expect(after.recent).toEqual(['camera', 'music', 'settings', 'weather']);
+  expect(after.music).toMatchObject({ track: 0, pos: 24, playing: false, repeat: 'all', shuffle: false });
+});

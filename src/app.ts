@@ -36,13 +36,15 @@ const S = {
   gallery: loadJSON(store, 'phone18:gallery', { count: 12, favs: [1, 4] as number[], shots: 0, deleted: [] as number[], meta: {} as Record<number, { zoom: number; front: boolean; mode: string }> }),
   notes: loadJSON<Note[]>(store, 'phone18:notes', defaultNotes()),
   events: loadJSON<CalEvent[]>(store, 'phone18:calendar', [{ id: 'e1', date: new Date().toISOString().slice(0, 10), title: '设计评审 15:00' }]),
-  music: loadJSON(store, 'phone18:music', { track: 0, pos: 24, playing: false }),
+  music: loadJSON(store, 'phone18:music', { track: 0, pos: 24, playing: false, repeat: 'all' as 'off' | 'all' | 'one', shuffle: false }),
   weatherCity: loadJSON(store, 'phone18:weather', { city: '嘉兴' }).city as string,
   recent: loadJSON<string[] | null>(store, 'phone18:recent', null) as unknown as string[], // 运行时可能为 null（首载种子），下方立即归一化
   timerSec: 300, callSec: 0,
 };
 const TRACKS = [
-  { title: '湖面微光', artist: '概念乐队', dur: 214 }, { title: '玻璃城市', artist: 'Neon Parade', dur: 187 }, { title: '晚风电台', artist: '小满', dur: 243 },
+  { title: '湖面微光', artist: '概念乐队', dur: 214, lyric: '♪ 湖面微光，把清晨折成信 ♪' },
+  { title: '玻璃城市', artist: 'Neon Parade', dur: 187, lyric: '♪ 玻璃城市，霓虹在雨里呼吸 ♪' },
+  { title: '晚风电台', artist: '小满', dur: 243, lyric: '♪ 晚风电台，把歌吹进灵动岛 ♪' },
 ];
 const CITIES: Record<string, { temp: number; cond: string; icon: string; kind: string }> = {
   '嘉兴': { temp: 18, cond: '晴间多云', icon: '⛅', kind: 'sun' }, '杭州': { temp: 16, cond: '小雨', icon: '🌧️', kind: 'rain' },
@@ -51,6 +53,16 @@ const CITIES: Record<string, { temp: number; cond: string; icon: string; kind: s
 S.gallery.deleted ??= []; S.gallery.meta ??= {};
 S.recent = [...new Set((S.recent ?? ['camera', 'music', 'settings', 'weather']).filter(id => appById(id)))].slice(0, 6);
 S.cc.flightSaved ??= null; S.cc.flightOverride ??= {}; S.cc.rec = false; // 录制不跨会话恢复，避免幽灵录制
+// 载入校验（脏数据自愈：首次 render 的 persist 会写回合法值）
+if (!(['light', 'dark', 'glass', 'oled'] as string[]).includes(settings.theme)) settings.theme = 'light';
+if (![0.5, 1, 1.5].includes(settings.speed)) settings.speed = 1;
+if (typeof settings.reduced !== 'boolean') settings.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+if (typeof settings.sound !== 'boolean') settings.sound = true;
+S.music.repeat = (['off', 'all', 'one'] as string[]).includes(S.music.repeat) ? S.music.repeat : 'all';
+S.music.shuffle = S.music.shuffle === true;
+if (!Number.isInteger(S.music.track) || S.music.track < 0 || S.music.track >= TRACKS.length) { S.music.track = 0; S.music.pos = 0; }
+S.music.pos = Number.isFinite(S.music.pos) ? Math.min(TRACKS[S.music.track]!.dur, Math.max(0, S.music.pos)) : 0;
+S.music.playing = false; // 播放不跨会话恢复，避免幽灵播放（保留 track/pos/repeat/shuffle）
 let recStartedAt = 0;
 let timers: number[] = []; let rafCleanup: (() => void) | null = null; let trapCleanup: (() => void) | null = null;
 let triggerSel = ''; let pendingFocus = false; let pendingRestore = false;
@@ -245,16 +257,20 @@ function appHTML(id: string): string {
       <button class="primary" data-reset data-testid="reset-data">清空本地数据</button></div>
       <div class="card"><b>关于</b><p class="muted">Phone 18 Concept 是非官方概念设计，不代表任何真实产品、规格或发布信息，与任何厂商无关联。图标与图片均为自制 / 代码生成。</p></div>
       </div></div>`;
-    case 'music': { const t = TRACKS[S.music.track]!; return `<div class="appview ${S.music.playing ? 'playing' : ''}" data-testid="app-music">${appHead('音乐')}
+    case 'music': { const t = TRACKS[S.music.track]!; return `<div class="appview ${S.music.playing ? 'playing' : ''}" data-testid="app-music">${appHead('音乐')}<div class="scroll">
       <div class="disc-big"><i>🎵</i></div><div style="text-align:center"><b style="font-size:21px">${esc(t.title)}</b>
       <p class="muted">${esc(t.artist)} · 概念专辑</p></div>
       <div class="progress"><i data-music-bar style="width:${progressPct(S.music.pos, t.dur)}%"></i></div>
-      <div style="display:flex;justify-content:space-between;padding:0 22px" class="muted"><span data-music-pos>${Math.floor(S.music.pos / 60)}:${String(Math.floor(S.music.pos % 60)).padStart(2, '0')}</span><span>${Math.floor(t.dur / 60)}:${String(t.dur % 60).padStart(2, '0')}</span></div>
+      <div style="padding:0 22px"><input type="range" data-seek data-testid="music-seek" min="0" max="${t.dur}" step="1" value="${Math.floor(S.music.pos)}" aria-label="播放进度" aria-valuetext="${fmtDur(Math.floor(S.music.pos))} / ${fmtDur(t.dur)}"></div>
+      <div style="display:flex;justify-content:space-between;padding:0 22px" class="muted"><span data-music-pos>${fmtDur(Math.floor(S.music.pos))}</span><span>${fmtDur(t.dur)}</span></div>
       <div class="controls"><button data-track="-1" aria-label="上一首">⏮</button>
       <button class="play" data-play data-testid="play-btn" aria-label="${S.music.playing ? '暂停' : '播放'}">${S.music.playing ? '⏸' : '▶'}</button>
       <button data-track="1" aria-label="下一首">⏭</button></div>
-      <p class="muted" style="text-align:center;padding:14px 30px">♪ 湖面微光，玻璃城市，晚风把歌吹进灵动岛 ♪</p>
-      <div class="card"><b>播放队列</b>${TRACKS.map((x, i) => `<button class="listrow" data-pick-track="${i}">${i === S.music.track ? '▶' : '🎵'} ${esc(x.title)}<span class="muted" style="margin-left:auto">${esc(x.artist)}</span></button>`).join('')}</div></div>`; }
+      <div class="seg" style="justify-content:center;padding:10px 16px 0">
+      <button data-repeat data-testid="music-repeat" aria-label="循环模式：${{ off: '不循环', all: '列表循环', one: '单曲循环' }[S.music.repeat]}，点按切换">${{ off: '➡️ 不循环', all: '🔁 列表循环', one: '🔂 单曲循环' }[S.music.repeat]}</button>
+      <button data-shuffle data-testid="music-shuffle" aria-pressed="${S.music.shuffle}" aria-label="随机播放">🔀 随机${S.music.shuffle ? '开' : '关'}</button></div>
+      <p class="muted" style="text-align:center;padding:14px 30px">${esc(t.lyric)}</p>
+      <div class="card"><b>播放队列</b>${TRACKS.map((x, i) => { const cur = i === S.music.track; return `<button class="listrow" data-pick-track="${i}" ${cur ? 'aria-current="true"' : ''} aria-label="${esc(x.title)}，${esc(x.artist)}${cur ? (S.music.playing ? '，播放中，点按暂停' : '，已暂停，点按播放') : ''}">${cur ? (S.music.playing ? '▶' : '⏸') : '🎵'} ${esc(x.title)}${cur ? `<span class="muted">${S.music.playing ? '播放中' : '已暂停'}</span>` : ''}<span class="muted" style="margin-left:auto">${esc(x.artist)}</span></button>`; }).join('')}</div></div></div>`; }
     case 'weather': { const w = CITIES[S.weatherCity]!; const parts = settings.reduced ? '' : Array.from({ length: w.kind === 'sun' ? 14 : 42 }, (_, i) =>
       `<span class="particle" style="left:${(i * 37) % 100}%;animation-duration:${2.4 + (i % 5) * .5}s;animation-delay:${(i % 9) * .35}s;${w.kind === 'rain' ? 'height:13px;width:2px;border-radius:2px' : ''}"></span>`).join('');
       return `<div class="appview" data-testid="app-weather">${appHead('天气')}<div class="scroll">
@@ -321,7 +337,7 @@ function selectorFor(el: Element | null): string {
   if (!el || el === document.body) return '';
   const d = (el as HTMLElement).dataset || {};
   if (d.testid) return `[data-testid="${d.testid}"]`;
-  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','task','resume','closeTask','homePage']) {
+  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage']) {
     if (k in d) { const attr = 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); return d[k] ? `[${attr}="${d[k]}"]` : `[${attr}]`; }
   }
   const label = el.getAttribute('aria-label');
@@ -343,7 +359,9 @@ function render() {
     <div class="statusbar ${onLight ? 'on-light' : ''}"><span data-clock>${nowTime()}</span><span>${S.cc.flight ? '✈️' : '📶'} ${S.cc.wifi ? 'Wi-Fi' : ''} 🔋86%</span>
       <span class="zones"><button data-zone="notifs" aria-label="打开通知中心"></button><button data-zone="island" aria-label="灵动岛"></button><button data-zone="control" aria-label="打开控制中心"></button></span></div>
     <button class="island ${S.overlay === 'island' ? 'expanded' : ''}" data-island data-testid="island" aria-live="polite" aria-label="灵动岛，当前 ${S.islandMode}">${islandLabel()}</button>
-    ${overlayHTML()}${islandExpandedHTML()}
+    ${overlayHTML()}${islandExpandedHTML()}${resetOpen ? `<div class="modal-wrap"><div class="modal" role="alertdialog" aria-modal="true" aria-label="清空确认" data-testid="reset-dialog"><h3>清空本地数据？</h3>
+      <p class="muted">设置、控制中心、通知、备忘录、日程、相册、音乐、最近使用将恢复初始 Mock，并回到主屏。</p>
+      <button class="primary" data-confirm-reset>确认清空</button> <button data-cancel-reset>取消</button></div></div>` : ''}
     <button class="homebar ${onLight ? 'on-light' : ''}" data-homebar data-testid="homebar" aria-label="手势条：点击回主屏，上滑多任务"><i></i></button>
   </div></div></div>
   <aside class="panel glass spot" aria-label="控制面板"><h2>控制台</h2>
@@ -363,12 +381,14 @@ function startLoops() {
   every(1000, () => {
     $$('[data-clock]').forEach(e => e.textContent = nowTime());
     const lc = $('[data-testid=lock-clock]'); if (lc) lc.textContent = nowTime();
-    if (S.music.playing) {
+    if (S.music.playing && !seeking) { // 拖动进度期间 tick 不推进、不重建滑块
       S.music.pos += 1; const t = TRACKS[S.music.track]!;
-      if (S.music.pos >= t.dur) { S.music.track = (S.music.track + 1) % TRACKS.length; S.music.pos = 0; render(); return; }
+      if (S.music.pos >= t.dur) { onTrackEnd(); render(); return; }
       const bar = $('[data-music-bar]'); if (bar) bar.style.width = progressPct(S.music.pos, t.dur) + '%';
-      const pos = $('[data-music-pos]'); if (pos) pos.textContent = `${Math.floor(S.music.pos / 60)}:${String(Math.floor(S.music.pos % 60)).padStart(2, '0')}`;
-      if (S.islandMode !== 'music') { S.islandMode = 'music'; const isl = $('[data-island]'); if (isl) isl.innerHTML = islandLabel(); }
+      const pos = $('[data-music-pos]'); if (pos) pos.textContent = fmtDur(Math.floor(S.music.pos));
+      const seek = $<HTMLInputElement>('[data-seek]'); if (seek) { seek.value = String(Math.floor(S.music.pos)); seek.setAttribute('aria-valuetext', `${fmtDur(Math.floor(S.music.pos))} / ${fmtDur(t.dur)}`); }
+      const before = S.islandMode; refreshIsland();
+      if (S.islandMode !== before) { const isl = $('[data-island]'); if (isl) { isl.innerHTML = islandLabel(); isl.setAttribute('aria-label', `灵动岛，当前 ${S.islandMode}`); } }
       persist();
     }
     if (camRec.on) { const e = $('[data-cam-rec-time]'); if (e) e.textContent = fmtDur(Math.floor((Date.now() - camRec.startedAt) / 1000)); }
@@ -417,10 +437,27 @@ function removeNotif(id: string) {
     render();
   } });
 }
-function refreshIsland() { // 优先级：录制 > 计时器 > 音乐(播放中) > 空闲；手动 nav/call 不被普通开关清掉
+function refreshIsland() { // 只读状态重算：录制 > 计时器 > 音乐(播放中) > 空闲；手动 nav/call 不被普通开关清掉，暂停时音乐让位而非硬写 idle
   if (S.cc.rec) S.islandMode = 'record';
   else if (S.cc.timer) S.islandMode = 'timer';
-  else if (S.islandMode === 'record' || S.islandMode === 'timer') S.islandMode = S.music.playing ? 'music' : 'idle';
+  else if (S.music.playing) { if (S.islandMode !== 'nav' && S.islandMode !== 'call') S.islandMode = 'music'; }
+  else if (S.islandMode === 'record' || S.islandMode === 'timer' || S.islandMode === 'music') S.islandMode = 'idle';
+}
+let resetOpen = false; let resetTriggerSel = '';
+let seeking = false; let shuffleHist: number[] = []; // 随机历史只存内存；关随机/点队列行时清空
+function shuffleNext(auto: boolean): boolean { // 返回是否继续播放
+  const cand = TRACKS.map((_, i) => i).filter(i => i !== S.music.track && !shuffleHist.includes(i));
+  if (cand.length) { shuffleHist.push(S.music.track); S.music.track = cand[Math.floor(Math.random() * cand.length)]!; S.music.pos = 0; return true; }
+  if (auto && S.music.repeat !== 'all') return false; // 一轮播完且非列表循环：停队尾
+  shuffleHist = []; const rest = TRACKS.map((_, i) => i).filter(i => i !== S.music.track);
+  S.music.track = rest[Math.floor(Math.random() * rest.length)]!; S.music.pos = 0; return true;
+}
+function onTrackEnd() { // 播完/拖到末尾（播放中）单一出口；只改状态，调用方 render
+  if (S.music.repeat === 'one') { S.music.pos = 0; return; } // 单曲循环优先于随机
+  if (S.music.shuffle) { if (!shuffleNext(true)) { S.music.pos = TRACKS[S.music.track]!.dur; S.music.playing = false; } refreshIsland(); return; }
+  if (S.music.track < TRACKS.length - 1) { S.music.track++; S.music.pos = 0; }
+  else if (S.music.repeat === 'all') { S.music.track = 0; S.music.pos = 0; }
+  else { S.music.pos = TRACKS[S.music.track]!.dur; S.music.playing = false; refreshIsland(); }
 }
 function setHomePage(p: number) {
   const next = Math.min(1, Math.max(0, p)); if (next === S.homePage) return;
@@ -612,7 +649,10 @@ function bind() {
     $$('[data-search-results] [data-app]').forEach(b => b.addEventListener('click', () => openApp(b.dataset.app!)));
   });
   bindApps(root);
-  if (S.overlay) {
+  if (resetOpen) {
+    const modal = $('.modal', root);
+    if (modal) { trapCleanup = trapFocus(modal); if (!modal.contains(document.activeElement)) $('[data-cancel-reset]', root)?.focus(); }
+  } else if (S.overlay) {
     const sheet = $('.sheet, .switcher', root);
     if (sheet) {
       trapCleanup = trapFocus(sheet);
@@ -627,8 +667,29 @@ function bind() {
   $$('.spot', root).forEach(el => el.addEventListener('pointermove', e => { const r = el.getBoundingClientRect(); el.style.setProperty('--mx', ((e.clientX - r.left) / r.width * 100) + '%'); el.style.setProperty('--my', ((e.clientY - r.top) / r.height * 100) + '%'); }));
 }
 function unlock() { S.unlocked = true; blip(settings.sound, 880); go('home'); toast('已解锁'); }
-function togglePlay() { S.music.playing = !S.music.playing; if (S.music.playing) S.islandMode = 'music'; blip(settings.sound, 600); render(); }
+function togglePlay() {
+  if (!S.music.playing && S.music.pos >= TRACKS[S.music.track]!.dur) S.music.pos = 0; // 停在队尾时再播放从头
+  S.music.playing = !S.music.playing; refreshIsland(); blip(settings.sound, 600); render();
+}
 
+function closeResetDialog() {
+  if (!resetOpen) return; resetOpen = false; render();
+  (resetTriggerSel ? $(resetTriggerSel) : null)?.focus(); // 触发按钮重建后按选择器重查
+}
+function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏，逐项列清单必然漏
+  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute'].forEach(k => store.remove('phone18:' + k));
+  Object.assign(settings, { theme: 'light', speed: 1, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, sound: true });
+  S.notifs = defaultNotifs(); S.notes = defaultNotes();
+  S.gallery = { count: 12, favs: [1, 4], shots: 0, deleted: [], meta: {} }; galView = -1; galZoom = 1; galSel.clear(); galSelect = false;
+  S.events = [{ id: 'e1', date: new Date().toISOString().slice(0, 10), title: '设计评审 15:00' }];
+  S.music = { track: 0, pos: 24, playing: false, repeat: 'all', shuffle: false }; shuffleHist = []; seeking = false;
+  S.cc = { wifi: true, bt: true, flight: false, focus: false, torch: false, timer: false, rec: false, bright: 72, vol: 46, flightSaved: null, flightOverride: {} };
+  S.weatherCity = '嘉兴'; S.recent = ['camera', 'music', 'settings', 'weather'];
+  S.islandMode = 'idle'; S.timerSec = 300; S.callSec = 0; recStartedAt = 0; camRec = { on: false, startedAt: 0 };
+  S.homePage = 0; S.jiggle = false; S.overlay = ''; noteEdit = ''; calcState = { cur: '0', acc: null, op: '', fresh: true, hist: [] };
+  browserHist = ['concept://home']; browserIdx = 0; browserTab = 0; camMode = '照片'; camZoom = 1; camFront = false;
+  go('home'); toast('已恢复初始数据');
+}
 function bindApps(root: HTMLElement) {
   // camera
   $('[data-shutter]', root)?.addEventListener('click', e => {
@@ -676,29 +737,46 @@ function bindApps(root: HTMLElement) {
     const ids = [...galSel]; galSel.clear(); galSelect = false; deletePhotos(ids);
   });
   $('[data-gal-share]', root)?.addEventListener('click', () => toast('分享为模拟操作，未发送任何内容'));
-  // settings reset
+  // settings reset：弹窗纳入 render 状态，Esc 走单一分发最高优先级
   $('[data-reset]', root)?.addEventListener('click', () => {
-    const wrap = document.createElement('div'); wrap.className = 'modal-wrap';
-    wrap.innerHTML = `<div class="modal" role="alertdialog" aria-label="清空确认"><h3>清空本地数据？</h3>
-      <p class="muted">设置、通知、备忘录、日程、相册计数将恢复初始 Mock。</p>
-      <button class="primary" data-confirm-reset>确认清空</button> <button data-cancel-reset>取消</button></div>`;
-    $('#screen')!.append(wrap);
-    wrap.querySelector('[data-cancel-reset]')!.addEventListener('click', () => wrap.remove());
-    wrap.querySelector('[data-confirm-reset]')!.addEventListener('click', () => {
-      ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'lastRoute'].forEach(k => store.remove('phone18:' + k));
-      Object.assign(settings, { theme: 'light', speed: 1, reduced: false, sound: true });
-      S.notifs = defaultNotifs(); S.notes = defaultNotes(); S.gallery = { count: 12, favs: [1, 4], shots: 0, deleted: [], meta: {} }; galView = -1; galSel.clear(); galSelect = false;
-      S.events = [{ id: 'e1', date: new Date().toISOString().slice(0, 10), title: '设计评审 15:00' }];
-      S.music = { track: 0, pos: 24, playing: false }; S.weatherCity = '嘉兴';
-      render(); toast('已恢复初始数据');
-    });
+    if (resetOpen) return; resetTriggerSel = selectorFor(document.activeElement); resetOpen = true; render();
   });
+  $('[data-cancel-reset]', root)?.addEventListener('click', closeResetDialog);
+  $('[data-confirm-reset]', root)?.addEventListener('click', () => { resetOpen = false; hardReset(); });
   // music
   $('[data-play]', root)?.addEventListener('click', togglePlay);
-  $$('[data-track]', root).forEach(b => b.addEventListener('click', () => {
-    S.music.track = (S.music.track + Number(b.dataset.track) + TRACKS.length) % TRACKS.length; S.music.pos = 0; render();
+  const seekEl = $<HTMLInputElement>('[data-seek]', root);
+  seekEl?.addEventListener('input', () => { // 拖动中只改显示不 render，tick 被 seeking 抑制
+    seeking = true; const v = Number(seekEl.value); const t = TRACKS[S.music.track]!;
+    seekEl.setAttribute('aria-valuetext', `${fmtDur(v)} / ${fmtDur(t.dur)}`);
+    const pos = $('[data-music-pos]'); if (pos) pos.textContent = fmtDur(v);
+    const bar = $('[data-music-bar]'); if (bar) bar.style.width = progressPct(v, t.dur) + '%';
+  });
+  seekEl?.addEventListener('change', () => {
+    seeking = false; S.music.pos = Math.min(TRACKS[S.music.track]!.dur, Math.max(0, Number(seekEl.value)));
+    if (S.music.pos >= TRACKS[S.music.track]!.dur && S.music.playing) onTrackEnd();
+    render();
+  });
+  $$('[data-track]', root).forEach(b => b.addEventListener('click', () => { // 手动切歌优先于 repeat=one
+    if (Number(b.dataset.track) > 0) { if (S.music.shuffle) shuffleNext(false); else { S.music.track = (S.music.track + 1) % TRACKS.length; S.music.pos = 0; } }
+    else if (S.music.pos > 3) S.music.pos = 0; // pos>3 上一首=重播本首（恰好 3 切上一首）
+    else if (S.music.shuffle && shuffleHist.length) { S.music.track = shuffleHist.pop()!; S.music.pos = 0; }
+    else { S.music.track = (S.music.track - 1 + TRACKS.length) % TRACKS.length; S.music.pos = 0; }
+    render();
   }));
-  $$('[data-pick-track]', root).forEach(b => b.addEventListener('click', () => { S.music.track = Number(b.dataset.pickTrack); S.music.pos = 0; S.music.playing = true; S.islandMode = 'music'; render(); }));
+  $$('[data-pick-track]', root).forEach(b => b.addEventListener('click', () => {
+    const i = Number(b.dataset.pickTrack);
+    if (i === S.music.track) { togglePlay(); return; } // 点当前曲=播放/暂停，不重播
+    S.music.track = i; S.music.pos = 0; S.music.playing = true; shuffleHist = []; refreshIsland(); render();
+  }));
+  $('[data-repeat]', root)?.addEventListener('click', () => {
+    S.music.repeat = S.music.repeat === 'all' ? 'one' : S.music.repeat === 'one' ? 'off' : 'all'; render();
+    toast({ off: '不循环：播完停在队尾', all: '列表循环', one: '单曲循环' }[S.music.repeat]);
+  });
+  $('[data-shuffle]', root)?.addEventListener('click', () => {
+    S.music.shuffle = !S.music.shuffle; shuffleHist = []; render();
+    toast(S.music.shuffle ? '随机播放已开' : '随机播放已关');
+  });
   // weather
   $$('[data-city]', root).forEach(b => b.addEventListener('click', () => { S.weatherCity = b.dataset.city!; render(); toast('已切换到' + S.weatherCity); }));
   $('[data-wx-refresh]', root)?.addEventListener('click', () => { render(); toast('天气已刷新（模拟）'); });
@@ -787,7 +865,7 @@ export function init() {
   applySettings();
   const route = parseRoute(location.hash || loadJSON(store, 'phone18:lastRoute', '#/lock'));
   if (route.params.theme && ['light', 'dark', 'glass', 'oled'].includes(route.params.theme)) settings.theme = route.params.theme as Theme;
-  if (route.params.speed) settings.speed = Number(route.params.speed) || 1;
+  if (route.params.speed && [0.5, 1, 1.5].includes(Number(route.params.speed))) settings.speed = Number(route.params.speed);
   if (route.screen === 'app' && route.app) { S.screen = 'app'; S.app = route.app; S.unlocked = true; }
   else if (route.screen === 'home') { S.screen = 'home'; S.unlocked = true; }
   else if (route.screen === 'control-center') { S.screen = 'home'; S.unlocked = true; S.overlay = 'control'; }
@@ -807,7 +885,8 @@ export function init() {
     if (['control-center', 'notification-center', 'app-switcher'].includes(r.screen)) S.screen = 'home';
     render();
   });
-  addEventListener('keydown', e => { // 单一分发：浮层优先，其次相册查看器
+  addEventListener('keydown', e => { // 单一分发：重置弹窗 > 浮层 > 相册查看器 > 主屏
+    if (resetOpen) { if (e.key === 'Escape') closeResetDialog(); return; }
     if (S.overlay) { if (e.key === 'Escape') setOverlay(''); return; }
     const ae = document.activeElement as HTMLElement | null;
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
