@@ -894,3 +894,98 @@ test('round10 alarms: add/toggle/delete-undo, dirty healing, past alarm not fire
   expect(stored).toHaveLength(2);
   expect(stored.every((a: { lastFired: string }) => typeof a.lastFired === 'string')).toBe(true);
 });
+
+test('round11 mail: badge/read/star/archive-undo/search tabs, compose validation', async ({ page }) => {
+  await unlock(page);
+  await expect(page.getByTestId('dock-mail')).toHaveAttribute('aria-label', /2 封未读/);
+  await page.getByTestId('dock-mail').click();
+  await expect(page.getByTestId('app-mail')).toBeVisible();
+  await expect(page.getByTestId('mail-summary')).toContainText('2 封未读');
+  await expect(page.locator('[data-mail-tab="inbox"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[data-mail-open]')).toHaveCount(3);
+  // 搜索仅当前页签、匹配原始文本、不丢焦点
+  await page.locator('[data-mail-search]').fill('南湖');
+  await expect(page.getByTestId('mail-count')).toContainText('找到 1 封');
+  await expect(page.locator('[data-mail-search]')).toBeFocused();
+  await page.locator('[data-mail-search]').fill('不存在xyz');
+  await expect(page.getByTestId('mail-empty')).toBeVisible();
+  await page.locator('[data-mail-clear-search]').click();
+  await expect(page.locator('[data-mail-open]')).toHaveCount(3);
+  // 打开标已读 + 标未读留在详情 + Esc 回列表焦点回行
+  await page.locator('[data-mail-open="mail1"]').click();
+  await expect(page.getByTestId('mail-detail')).toContainText('新交互评审纪要');
+  await page.getByTestId('mail-toggle-read').click();
+  await expect(page.getByTestId('mail-detail')).toContainText('未读');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-mail-open="mail1"]')).toBeFocused();
+  await expect(page.getByTestId('mail-summary')).toContainText('2 封未读');
+  // 归档 + 撤销恢复原位置/read 状态
+  await page.locator('[data-mail-open="mail1"]').click(); // 再次打开标已读
+  await page.getByTestId('mail-archive').click();
+  await expect(page.locator('[data-mail-open]')).toHaveCount(2);
+  await page.locator('.toast button').click({ force: true }); // toast 入场动画在负载下不稳定，强制点击撤销
+  await expect(page.locator('[data-mail-open]')).toHaveCount(3);
+  await expect(page.getByTestId('mail-summary')).toContainText('1 封未读'); // mail2 仍未读，mail1 已读未被撤销改回
+  // 星标页签（mail2 已星标）+ 键盘切页签
+  await page.locator('[data-mail-tab="inbox"]').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('[data-mail-tab="starred"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[data-mail-open]')).toHaveCount(1);
+  // 写邮件校验：坏邮箱拒绝，合法发送进已发送，空主题显示无主题
+  await page.getByTestId('mail-new').click();
+  await page.locator('[data-mail-to]').fill('a@.');
+  await page.getByTestId('mail-send').click();
+  await expect(page.locator('.toast')).toContainText('格式不正确');
+  await page.locator('[data-mail-to]').fill('friend@example.com');
+  await page.locator('[data-mail-body]').fill('你好 <b>世界</b>');
+  await page.getByTestId('mail-send').click();
+  await expect(page.locator('[data-mail-tab="sent"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('app-mail')).toContainText('（无主题）');
+  await page.locator('[data-mail-open]').first().click();
+  await expect(page.getByTestId('mail-detail')).toContainText('<b>世界</b>'); // 转义不执行
+});
+
+test('round11 mail outbox: flight queue, CC flush, reload reconcile, dirty healing', async ({ page }) => {
+  await page.evaluate(() => {
+    localStorage.setItem('phone18:mail', JSON.stringify([
+      { id: 'o1', from: '我 → a@b.co', subject: '排队信', body: 'x', at: Date.now(), read: true, starred: false, folder: 'outbox' },
+      { id: 'o1', from: '重复', subject: 'dup', body: '', at: 1, read: false, starred: false, folder: 'inbox' },
+      { id: 'bad', from: '坏', subject: 's', body: '', at: -5, read: 'yes', starred: 1, folder: 'trash' },
+      'junk',
+      { id: 'i1', from: '<img src=x onerror=alert(1)>', subject: '含 < 符号', body: '正文', at: Date.now() - 1000, read: false, starred: false, folder: 'inbox' },
+    ]));
+  });
+  await page.reload(); await unlock(page); // 飞行关：载入 reconcile outbox→sent，脏条目过滤
+  await page.getByTestId('dock-mail').click();
+  await expect(page.locator('[data-mail-open]')).toHaveCount(1); // 仅 i1 在收件箱
+  await expect(page.getByTestId('app-mail')).toContainText('含 < 符号');
+  await page.locator('[data-mail-tab="sent"]').click();
+  await expect(page.getByTestId('app-mail')).toContainText('排队信');
+  await expect(page.getByTestId('app-mail')).not.toContainText('已排队');
+  // 开飞行 → 写信发送进 outbox → 关飞行 flush
+  await page.evaluate(() => { location.hash = '#/home'; });
+  await page.waitForTimeout(300);
+  await page.locator('[data-zone="control"]').click();
+  await page.getByTestId('cc-flight').click();
+  await page.keyboard.press('Escape');
+  await page.getByTestId('dock-mail').click();
+  await page.getByTestId('mail-new').click();
+  await expect(page.getByTestId('mail-flight-hint')).toBeVisible();
+  await page.locator('[data-mail-to]').fill('b@c.co');
+  await page.locator('[data-mail-subject]').fill('飞行中发出');
+  await page.getByTestId('mail-send').click();
+  await expect(page.locator('.toast')).toContainText('已排队');
+  await expect(page.getByTestId('app-mail')).toContainText('已排队');
+  await page.evaluate(() => { location.hash = '#/home'; });
+  await page.waitForTimeout(300);
+  await page.locator('[data-zone="control"]').click();
+  await page.getByTestId('cc-flight').click();
+  await expect(page.locator('.toast')).toContainText('1 封排队邮件已发送');
+  await page.keyboard.press('Escape');
+  await page.getByTestId('dock-mail').click();
+  await page.locator('[data-mail-tab="sent"]').click();
+  await expect(page.getByTestId('app-mail')).toContainText('飞行中发出');
+  await expect(page.getByTestId('app-mail')).not.toContainText('已排队');
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('phone18:mail')!));
+  expect(stored.every((m: { folder: string }) => m.folder !== 'outbox')).toBe(true);
+});

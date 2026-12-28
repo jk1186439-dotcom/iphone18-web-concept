@@ -22,6 +22,8 @@ interface Msg { id: string; from: 'me' | 'them'; text: string; at: number }
 interface Thread { id: string; name: string; hue: number; unread: number; msgs: Msg[] }
 interface CallRec { id: string; number: string; at: number; dur: number }
 interface Alarm { id: string; time: string; label: string; enabled: boolean; lastFired: string }
+type MailFolder = 'inbox' | 'archived' | 'sent' | 'outbox';
+interface Mail { id: string; from: string; subject: string; body: string; at: number; read: boolean; starred: boolean; folder: MailFolder }
 
 const store = createStorage();
 const systemReduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -46,6 +48,12 @@ const defaultThreads = (): Thread[] => { const now = Date.now(); return [
     { id: 'm5', from: 'me', text: '周末去南湖拍照？', at: now - 86400000 },
     { id: 'm6', from: 'them', text: '好啊，试试新相机的色彩', at: now - 86000000 } ] },
 ]; };
+const defaultMails = (): Mail[] => { const now = Date.now(); return [
+  { id: 'mail1', from: '设计评审组', subject: '新交互评审纪要', body: '灵动岛滑动切换活动的手感通过评审，下一步补邮件与地图等占位应用。\n\n本地模拟邮件，不发送真实邮件。', at: now - 1800000, read: false, starred: false, folder: 'inbox' },
+  { id: 'mail2', from: '小林', subject: '周末去南湖拍照？', body: '天气预报周末晴间多云，带上概念机试试新相机色彩。', at: now - 7200000, read: false, starred: true, folder: 'inbox' },
+  { id: 'mail3', from: '概念商店', subject: '你的模拟订单已确认', body: '这是本地模拟订单确认，不产生真实交易。', at: now - 86400000, read: true, starred: false, folder: 'inbox' },
+  { id: 'mail4', from: '旧版本通知', subject: '已归档的更新说明', body: '这封邮件已归档，可在已归档页签查看或取消归档。', at: now - 172800000, read: true, starred: false, folder: 'archived' },
+]; };
 const S = {
   screen: 'lock', app: '', unlocked: false, overlay: '' as '' | 'control' | 'notifs' | 'switcher' | 'island' | 'search',
   homePage: 0, jiggle: false, islandMode: 'idle' as 'idle' | 'music' | 'timer' | 'record' | 'nav' | 'call',
@@ -60,6 +68,7 @@ const S = {
   threads: loadJSON<unknown>(store, 'phone18:messages', defaultThreads()) as Thread[],
   calls: loadJSON<unknown>(store, 'phone18:calls', []) as CallRec[],
   alarms: loadJSON<unknown>(store, 'phone18:alarms', [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]) as Alarm[],
+  mails: loadJSON<unknown>(store, 'phone18:mail', defaultMails()) as Mail[],
   timerSec: 300, callSec: 0,
 };
 const TRACKS = [
@@ -120,6 +129,14 @@ S.alarms = Array.isArray(S.alarms) ? S.alarms.filter(a => a && typeof a.id === '
   .map(a => ({ id: a.id, time: a.time, label: typeof a.label === 'string' ? a.label.slice(0, 30) : '', enabled: a.enabled === true, lastFired: isValidISODate(a.lastFired) ? a.lastFired : '' })) : [];
 { const nowHM = new Date().toTimeString().slice(0, 5); const today = localISO(new Date());
   S.alarms.forEach(a => { if (a.time < nowHM && a.lastFired !== today) a.lastFired = today; }); }
+// 邮件校验：逐条过滤（脏条目不整表回种子，仅非数组回种子）、id 去重保首、folder 白名单、字段截断、≤100 优先丢已读非星标最旧
+S.mails = Array.isArray(S.mails) ? S.mails.filter(m => m && typeof m.id === 'string' && m.id && !m.id.includes('\0') && typeof m.from === 'string' && m.from.trim() && typeof m.subject === 'string' && typeof m.body === 'string' && ['inbox', 'archived', 'sent', 'outbox'].includes(m.folder))
+  .filter((m, i, a) => a.findIndex(x => x.id === m.id) === i)
+  .map(m => ({ id: m.id, from: m.from.slice(0, 40), subject: m.subject.slice(0, 80), body: m.body.slice(0, 3000), at: Number.isFinite(m.at) && m.at >= 0 ? m.at : 0, read: m.read === true, starred: m.starred === true, folder: m.folder }))
+  .sort((a, b) => b.at - a.at) : defaultMails();
+while (S.mails.length > 100) { const i = [...S.mails].reverse().findIndex(m => m.read && !m.starred); S.mails.splice(i >= 0 ? S.mails.length - 1 - i : S.mails.length - 1, 1); }
+if (!S.cc.flight) S.mails.forEach(m => { if (m.folder === 'outbox') m.folder = 'sent'; }); // 载入 reconcile：飞行已关则排队邮件转已发送，不残留
+const mailUnread = () => S.mails.filter(m => m.folder === 'inbox' && !m.read).length; // 未读单一真源：仅收件箱未读，归档/星标未读不进角标
 const unreadTotal = () => S.threads.reduce((n, t) => n + t.unread, 0); // 未读单一真源：会话 unread，不与通知中心互串
 function noteWhen(n: Note): string {
   if (!n.updatedAt) return n.updated || '刚刚';
@@ -191,9 +208,9 @@ function persist() {
   saveJSON(store, 'phone18:control-center', S.cc); saveJSON(store, 'phone18:gallery', S.gallery);
   saveJSON(store, 'phone18:notes', S.notes); saveJSON(store, 'phone18:calendar', S.events);
   saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:recent', S.recent); saveJSON(store, 'phone18:weather', S.weather);
-  saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls); saveJSON(store, 'phone18:alarms', S.alarms);
+  saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls); saveJSON(store, 'phone18:alarms', S.alarms); saveJSON(store, 'phone18:mail', S.mails);
   saveJSON(store, 'phone18:lastRoute', location.hash);
-  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta) };
+  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta) };
 }
 function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
@@ -244,15 +261,17 @@ function lockHTML() {
 }
 function homeHTML() {
   const pages = [0, 1].map(p => `<div class="page" data-page="${p}" ${p === S.homePage ? '' : 'inert'} style="transform:translateX(${(p - S.homePage) * 105}%);opacity:${p === S.homePage ? 1 : 0};pointer-events:${p === S.homePage ? 'auto' : 'none'}">
-    ${APPS.filter(a => a.page === p).map((a, i) => `<button class="appicon rise" style="animation-delay:${i * 35}ms" data-app="${a.id}" data-testid="app-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}${a.id === 'messages' && unreadTotal() ? `，${unreadTotal()} 条未读` : ''}`}">
-      ${a.id === 'messages' && unreadTotal() ? `<span class="badge pop" data-testid="msg-badge">${unreadTotal()}</span>` : ''}${tile(a.hue, a.icon)}<span>${a.name}</span></button>`).join('')}</div>`).join('');
+    ${APPS.filter(a => a.page === p).map((a, i) => { const un = a.id === 'messages' ? unreadTotal() : a.id === 'mail' ? mailUnread() : 0;
+      return `<button class="appicon rise" style="animation-delay:${i * 35}ms" data-app="${a.id}" data-testid="app-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}${un ? `，${un} ${a.id === 'mail' ? '封' : '条'}未读` : ''}`}">
+      ${un ? `<span class="badge pop" data-testid="${a.id === 'mail' ? 'mail-badge' : 'msg-badge'}">${un}</span>` : ''}${tile(a.hue, a.icon)}<span>${a.name}</span></button>`; }).join('')}</div>`).join('');
   const dock = APPS.filter(a => a.dock);
   return `<div class="view"><div class="wallpaper"></div><div class="home ${S.jiggle ? 'jiggle' : ''}" data-testid="home-screen">
     ${S.jiggle ? '<button class="jiggle-done glass" data-jiggle-done data-testid="jiggle-done">完成</button>' : ''}
     <div class="pages" id="pages">${pages}</div>
     <button class="searchpill glass" data-search>🔍 搜索</button>
     <div class="dots" role="group" aria-label="主屏页面">${[0, 1].map(p => `<button data-home-page="${p}" aria-label="第 ${p + 1} 页" ${p === S.homePage ? 'aria-current="page"' : ''}><i class="${p === S.homePage ? 'on' : ''}"></i></button>`).join('')}</div>
-    <div class="dock glass">${dock.map(a => `<button class="appicon" data-app="${a.id}" data-testid="dock-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}${a.id === 'messages' && unreadTotal() ? `，${unreadTotal()} 条未读` : ''}`}">${a.id === 'messages' && unreadTotal() ? `<span class="badge pop">${unreadTotal()}</span>` : ''}${tile(a.hue, a.icon)}</button>`).join('')}</div>
+    <div class="dock glass">${dock.map(a => { const un = a.id === 'messages' ? unreadTotal() : a.id === 'mail' ? mailUnread() : 0;
+      return `<button class="appicon" data-app="${a.id}" data-testid="dock-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}${un ? `，${un} ${a.id === 'mail' ? '封' : '条'}未读` : ''}`}">${un ? `<span class="badge pop">${un}</span>` : ''}${tile(a.hue, a.icon)}</button>`; }).join('')}</div>
   </div></div>`;
 }
 function appHead(title: string, extra = '') {
@@ -372,6 +391,29 @@ function noteListHTML(): string {
         <p class="muted">${esc(noteWhen(n))} · ${esc(n.body.slice(0, 42))}</p></button>`).join('')
     : `<div class="empty">${noteQuery.trim() ? '没有匹配的备忘录' : '暂无备忘录'}</div>`;
 }
+// 邮件内存态（不持久化）：页签/当前邮件/写信草稿/搜索/发送防连点
+let mailFolder = 'inbox' as 'inbox' | 'starred' | 'archived' | 'sent';
+let mailOpen = ''; let mailCompose = false; let mailDraft = { to: '', subject: '', body: '' }; let mailQuery = ''; let lastMailSendAt = 0; let pendingMailFocus = false;
+const MAIL_TABS: [typeof mailFolder, string][] = [['inbox', '收件箱'], ['starred', '星标'], ['archived', '已归档'], ['sent', '已发送']];
+const mailInTab = (m: Mail, tab = mailFolder) => tab === 'starred' ? m.starred : tab === 'sent' ? (m.folder === 'sent' || m.folder === 'outbox') : m.folder === tab;
+const mailTabCount = (tab: typeof mailFolder) => S.mails.filter(m => mailInTab(m, tab)).length;
+function filteredMails(): Mail[] { const q = mailQuery.trim().toLowerCase(); // 搜索仅当前页签、匹配原始文本（非转义后）
+  return S.mails.filter(m => mailInTab(m) && (!q || m.from.toLowerCase().includes(q) || m.subject.toLowerCase().includes(q) || m.body.toLowerCase().includes(q))); }
+function mailMetaHTML(): string { const n = filteredMails().length;
+  return `<p class="muted" aria-live="polite" data-testid="mail-count" style="margin:8px 2px 0">${mailQuery.trim() ? `找到 ${n} 封` : `共 ${n} 封`}${mailQuery.trim() && !n ? ' <button data-mail-clear-search>清除搜索</button>' : ''}</p>`; }
+function mailListHTML(): string { const list = filteredMails();
+  if (!list.length) return `<div class="empty" data-testid="mail-empty">${mailQuery.trim() ? '没有匹配的邮件' : '此页签暂无邮件'}</div>`;
+  return list.map(m => `<div class="thread-row"><button class="thread-main" data-mail-open="${m.id}" aria-label="${m.folder === 'outbox' ? '已排队，等待发送，' : m.read ? '' : '未读，'}${m.starred ? '已加星标，' : ''}来自 ${esc(m.from)}，主题 ${esc(m.subject || '无主题')}，${esc(msgWhen(m.at))}">
+    <span style="flex:1;min-width:0"><b>${m.read ? '' : '<span aria-hidden="true" style="color:#0a84ff">● </span>'}${esc(m.from)}</b>
+    <span class="thread-preview">${esc(m.subject || '（无主题）')}${m.folder === 'outbox' ? ' · 已排队' : ''}</span>
+    <span class="thread-preview">${esc(m.body.slice(0, 42))}</span></span>
+    <span class="muted">${msgWhen(m.at)}</span></button>
+    <button class="iconbtn" data-mail-star="${m.id}" aria-pressed="${m.starred}" aria-label="${m.starred ? '取消星标' : '加星标'}：${esc(m.subject || '无主题')}">${m.starred ? '★' : '☆'}</button></div>`).join(''); }
+function flushOutbox(): number { // 单一 reconcile 出口、幂等：飞行关则排队转已发送，调用方合并 toast
+  if (S.cc.flight) return 0; let n = 0;
+  S.mails.forEach(m => { if (m.folder === 'outbox') { m.folder = 'sent'; n++; } });
+  if (n) announce('mail:flushed:' + Date.now(), `${n} 封排队邮件已发送`);
+  return n; }
 function appHTML(id: string): string {
   switch (id) {
     case 'camera': { const vis = galVisible(); const latest = vis[vis.length - 1];
@@ -562,6 +604,36 @@ function appHTML(id: string): string {
         <input class="field" data-alarm-label maxlength="30" value="${esc(alarmDraft.label)}" placeholder="标签" aria-label="闹钟标签" style="flex:1">
         <button class="primary" data-alarm-add data-testid="alarm-add">添加</button></div></div>
       </div></div>`; }
+    case 'mail': {
+      if (mailCompose) return `<div class="appview" data-testid="mail-compose">
+        <div class="apphead"><button class="iconbtn" data-mail-compose-back aria-label="返回邮件列表">‹</button><h1>写邮件</h1></div>
+        <div style="padding:0 16px" class="scroll">
+        <input class="field" data-mail-to maxlength="60" value="${esc(mailDraft.to)}" placeholder="收件人邮箱" aria-label="收件人邮箱" style="margin-bottom:10px">
+        <input class="field" data-mail-subject maxlength="80" value="${esc(mailDraft.subject)}" placeholder="主题（可空）" aria-label="主题" style="margin-bottom:10px">
+        <textarea class="field" data-mail-body maxlength="3000" placeholder="正文（可空）" aria-label="正文">${esc(mailDraft.body)}</textarea>
+        ${S.cc.flight ? '<p class="muted" data-testid="mail-flight-hint">✈️ 飞行模式开启中，发送后将排队，关闭飞行后自动发出（模拟）</p>' : ''}
+        <button class="primary" data-mail-send data-testid="mail-send" style="margin-top:12px">发送（模拟）</button>
+        <p class="muted">本地模拟，不发送真实邮件。草稿不保存，离开将丢弃。</p></div></div>`;
+      const cur = S.mails.find(m => m.id === mailOpen);
+      if (cur) return `<div class="appview" data-testid="mail-detail">
+        <div class="apphead"><button class="iconbtn" data-mail-back aria-label="返回邮件列表">‹</button><h1>邮件</h1>
+        <button class="iconbtn" data-mail-star="${cur.id}" aria-pressed="${cur.starred}" aria-label="${cur.starred ? '取消星标' : '加星标'}">${cur.starred ? '★' : '☆'}</button></div>
+        <div class="scroll" style="padding:0 18px">
+        <h2 style="margin:8px 0">${esc(cur.subject || '（无主题）')}</h2>
+        <p class="muted">${esc(cur.from)} · ${esc(msgWhen(cur.at))}${cur.folder === 'outbox' ? ' · 已排队，等待发送' : ''}${cur.read ? '' : ' · 未读'}</p>
+        <p style="white-space:pre-wrap;line-height:1.6">${esc(cur.body) || '<span class="muted">（无正文）</span>'}</p>
+        <div class="seg" style="flex-wrap:wrap;margin-top:18px">
+        ${cur.folder === 'inbox' ? '<button data-mail-archive data-testid="mail-archive">归档</button>' : ''}
+        ${cur.folder === 'archived' ? '<button data-mail-archive data-testid="mail-archive">取消归档</button>' : ''}
+        <button data-mail-toggle-read data-testid="mail-toggle-read">${cur.read ? '标为未读' : '标为已读'}</button>
+        <button data-mail-del data-testid="mail-del" aria-label="删除来自 ${esc(cur.from)} 的邮件">删除</button></div></div></div>`;
+      return `<div class="appview" data-testid="app-mail">${appHead('邮件', `<button class="iconbtn" data-mail-new data-testid="mail-new" aria-label="写邮件">✎</button>`)}
+        <p class="muted" style="padding:0 18px" data-testid="mail-summary">${mailUnread() ? `${mailUnread()} 封未读` : '没有未读邮件'} · 本地模拟，不收发真实邮件</p>
+        <div class="seg" role="tablist" aria-label="邮件文件夹" style="padding:0 16px">${MAIL_TABS.map(([k, l]) =>
+          `<button role="tab" data-mail-tab="${k}" aria-selected="${mailFolder === k}" tabindex="${mailFolder === k ? 0 : -1}" aria-label="${l}，${mailTabCount(k)} 封">${l} ${mailTabCount(k)}</button>`).join('')}</div>
+        <div style="padding:10px 16px 6px"><input class="field" type="search" data-mail-search value="${esc(mailQuery)}" placeholder="搜索当前页签…" aria-label="搜索邮件">
+        <div data-mail-meta>${mailMetaHTML()}</div></div>
+        <div class="scroll" data-mail-list role="tabpanel" aria-label="${MAIL_TABS.find(t => t[0] === mailFolder)![1]}">${mailListHTML()}</div></div>`; }
     default: { const a = appById(id); if (!a) return `<div class="appview">${appHead('应用')}<div class="empty">应用不存在</div></div>`;
       return `<div class="appview" data-testid="app-${id}">${appHead(a.name)}<div class="scroll">
       <div class="card spot" style="text-align:center;padding:30px 18px"><div style="font-size:56px">${a.icon}</div>
@@ -576,7 +648,7 @@ function selectorFor(el: Element | null): string {
   if (!el || el === document.body) return '';
   const d = (el as HTMLElement).dataset || {};
   if (d.testid) return `[data-testid="${d.testid}"]`;
-  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill','timerPreset','swAct','alarmToggle','alarmDel']) {
+  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill','timerPreset','swAct','alarmToggle','alarmDel','mailOpen','mailStar','mailTab']) {
     if (k in d) { const attr = 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); return d[k] ? `[${attr}="${d[k]}"]` : `[${attr}]`; }
   }
   const label = el.getAttribute('aria-label');
@@ -588,6 +660,11 @@ function render() {
   if (noteEdit && !(S.screen === 'app' && S.app === 'notes')) { noteEdit = ''; noteDraft = { title: '', body: '' }; } // 离开备忘录（锁屏/主屏/切 App）草稿不残留
   if (camRec.on && !(S.screen === 'app' && S.app === 'camera' && !S.overlay)) pendingToast = stopCamRec();
   if (msgThread && !S.threads.some(t => t.id === msgThread)) { msgThread = ''; msgDraft = ''; }
+  if (mailOpen && !S.mails.some(m => m.id === mailOpen)) mailOpen = '';
+  if (mailCompose && !(S.screen === 'app' && S.app === 'mail' && !S.overlay)) { // 所有离开入口统一丢弃草稿（render 兜底）
+    const dirty = mailDraft.to.trim() || mailDraft.subject.trim() || mailDraft.body.trim(); const snap = { ...mailDraft };
+    mailCompose = false; mailDraft = { to: '', subject: '', body: '' };
+    if (dirty) pendingToast = '邮件草稿已丢弃'; void snap; }
   const focusSel = selectorFor(document.activeElement);
   cleanup(); applySettings();
   const onLight = S.screen === 'app';
@@ -836,7 +913,7 @@ function bind() {
     cc[k] = !cc[k]; const on = Boolean(cc[k]); let msg = `${CC_NAMES[k]}已${on ? '打开' : '关闭'}`;
     if (k === 'flight' && on) { S.cc.flightSaved = { wifi: S.cc.wifi, bt: S.cc.bt }; S.cc.flightOverride = {}; S.cc.wifi = false; S.cc.bt = false; msg = '飞行模式已打开（Wi-Fi、蓝牙已关闭）'; }
     if (k === 'flight' && !on) { const sv = S.cc.flightSaved, ov = S.cc.flightOverride;
-      if (sv) { S.cc.wifi = ov.wifi ?? sv.wifi; S.cc.bt = ov.bt ?? sv.bt; } S.cc.flightSaved = null; S.cc.flightOverride = {}; msg = '飞行模式已关闭，Wi-Fi/蓝牙已恢复'; }
+      if (sv) { S.cc.wifi = ov.wifi ?? sv.wifi; S.cc.bt = ov.bt ?? sv.bt; } S.cc.flightSaved = null; S.cc.flightOverride = {}; msg = '飞行模式已关闭，Wi-Fi/蓝牙已恢复'; const flushed = flushOutbox(); if (flushed) msg += `，${flushed} 封排队邮件已发送`; }
     if ((k === 'wifi' || k === 'bt') && S.cc.flight) S.cc.flightOverride[k] = on;
     if (k === 'timer') { if (on) startTimer(300); else stopTimer(); }
     if (k === 'rec' && on) { recStartedAt = Date.now(); msg = '屏幕录制已开始（模拟）'; }
@@ -968,9 +1045,9 @@ function closeResetDialog() {
   (resetTriggerSel ? $(resetTriggerSel) : null)?.focus(); // 触发按钮重建后按选择器重查
 }
 function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏，逐项列清单必然漏
-  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls', 'alarms'].forEach(k => store.remove('phone18:' + k));
+  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls', 'alarms', 'mail'].forEach(k => store.remove('phone18:' + k));
   pendingReplies.forEach(h => clearTimeout(h)); pendingReplies.clear(); // reset 后旧回复不复活
-  S.threads = defaultThreads(); S.calls = []; S.alarms = [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]; sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] }; alarmDraft = { time: '', label: '' }; stopTimer(); msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
+  S.threads = defaultThreads(); S.mails = defaultMails(); mailFolder = 'inbox'; mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; mailQuery = ''; lastMailSendAt = 0; S.calls = []; S.alarms = [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]; sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] }; alarmDraft = { time: '', label: '' }; stopTimer(); msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
   Object.assign(settings, { theme: 'light', speed: 1, reduced: systemReduced(), reducedManual: false, sound: true });
   S.notifs = defaultNotifs(); S.notes = defaultNotes();
   S.gallery = { count: 12, favs: [1, 4], shots: 0, deleted: [], meta: {} }; galView = -1; galZoom = 1; galSel.clear(); galSelect = false;
@@ -1260,6 +1337,79 @@ function bindApps(root: HTMLElement) {
       render();
     } });
   });
+  // mail
+  const bindMailRows = (scope: ParentNode) => {
+    $$('[data-mail-open]', scope).forEach(b => b.addEventListener('click', () => {
+      const m = S.mails.find(x => x.id === b.dataset.mailOpen); if (!m) return;
+      mailOpen = m.id; m.read = true; render(); $('[data-mail-back]')?.focus(); // 打开即已读（标未读后再打开仍标已读）
+    }));
+    $$('[data-mail-star]', scope).forEach(b => b.addEventListener('click', () => {
+      const m = S.mails.find(x => x.id === b.dataset.mailStar); if (!m) return;
+      m.starred = !m.starred; render(); $(`[data-mail-star="${m.id}"]`)?.focus();
+    }));
+  };
+  const bindMailMeta = (scope: ParentNode) => $('[data-mail-clear-search]', scope)?.addEventListener('click', () => {
+    mailQuery = ''; render(); $<HTMLInputElement>('[data-mail-search]')?.focus(); });
+  bindMailRows(root); bindMailMeta(root);
+  $$('[data-mail-tab]', root).forEach(b => b.addEventListener('click', () => { mailFolder = b.dataset.mailTab as typeof mailFolder; render(); $(`[data-mail-tab="${mailFolder}"]`)?.focus(); }));
+  $('[role="tablist"]', root)?.addEventListener('keydown', e => { // 页签左右键切换（roving tabindex）
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return; e.preventDefault();
+    const i = MAIL_TABS.findIndex(t => t[0] === mailFolder);
+    mailFolder = MAIL_TABS[(i + (e.key === 'ArrowRight' ? 1 : MAIL_TABS.length - 1)) % MAIL_TABS.length]![0];
+    render(); $(`[data-mail-tab="${mailFolder}"]`)?.focus();
+  });
+  $<HTMLInputElement>('[data-mail-search]', root)?.addEventListener('input', e => {
+    mailQuery = (e.target as HTMLInputElement).value; // 只局部更新列表/计数，不整页 render 丢焦点（仿备忘录）
+    const list = $('[data-mail-list]'); if (list) { list.innerHTML = mailListHTML(); bindMailRows(list); }
+    const meta = $('[data-mail-meta]'); if (meta) { meta.innerHTML = mailMetaHTML(); bindMailMeta(meta); }
+  });
+  $('[data-mail-new]', root)?.addEventListener('click', () => { mailCompose = true; mailDraft = { to: '', subject: '', body: '' }; pendingMailFocus = true; render(); });
+  if (pendingMailFocus && mailCompose) { pendingMailFocus = false; $<HTMLInputElement>('[data-mail-to]', root)?.focus(); }
+  $<HTMLInputElement>('[data-mail-to]', root)?.addEventListener('input', e => { mailDraft.to = (e.target as HTMLInputElement).value; });
+  $<HTMLInputElement>('[data-mail-subject]', root)?.addEventListener('input', e => { mailDraft.subject = (e.target as HTMLInputElement).value; });
+  $<HTMLTextAreaElement>('[data-mail-body]', root)?.addEventListener('input', e => { mailDraft.body = (e.target as HTMLTextAreaElement).value; });
+  $('[data-mail-compose-back]', root)?.addEventListener('click', () => {
+    const dirty = mailDraft.to.trim() || mailDraft.subject.trim() || mailDraft.body.trim();
+    mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; render(); $('[data-testid="mail-new"]')?.focus();
+    if (dirty) toast('邮件草稿已丢弃');
+  });
+  $('[data-mail-send]', root)?.addEventListener('click', () => {
+    if (Date.now() - lastMailSendAt < 800) return; // 防连点（内存时间戳，不持久化）
+    const to = mailDraft.to.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) { toast('收件人邮箱格式不正确'); $<HTMLInputElement>('[data-mail-to]')?.focus(); return; }
+    lastMailSendAt = Date.now();
+    const queued = S.cc.flight;
+    S.mails.unshift({ id: uid(), from: '我 → ' + to.slice(0, 36), subject: mailDraft.subject.trim().slice(0, 80), body: mailDraft.body.slice(0, 3000), at: Date.now(), read: true, starred: false, folder: queued ? 'outbox' : 'sent' });
+    while (S.mails.length > 100) S.mails.pop();
+    mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; mailFolder = 'sent'; mailQuery = ''; render();
+    $('[data-mail-tab="sent"]')?.focus();
+    toast(queued ? '飞行模式中，邮件已排队，关闭飞行后自动发送（模拟）' : '邮件已发送（模拟）');
+  });
+  $('[data-mail-back]', root)?.addEventListener('click', () => { const backId = mailOpen; mailOpen = ''; render(); $(`[data-mail-open="${backId}"]`)?.focus(); });
+  $('[data-mail-toggle-read]', root)?.addEventListener('click', () => {
+    const m = S.mails.find(x => x.id === mailOpen); if (!m) return;
+    m.read = !m.read; render(); $('[data-testid="mail-toggle-read"]')?.focus(); // 留在详情页，角标同步
+    toast(m.read ? '已标为已读' : '已标为未读');
+  });
+  const mailLeaveDetail = (act: 'archive' | 'delete') => {
+    const idx = S.mails.findIndex(m => m.id === mailOpen); if (idx < 0) return;
+    const visible = filteredMails().map(m => m.id); const pos = visible.indexOf(mailOpen);
+    const neighbor = visible[pos + 1] ?? visible[pos - 1] ?? '';
+    const snap = { ...S.mails[idx]! }; const fromFolder = snap.folder;
+    if (act === 'delete') S.mails.splice(idx, 1);
+    else S.mails[idx]!.folder = fromFolder === 'inbox' ? 'archived' : 'inbox'; // 归档不改变 read/starred
+    mailOpen = ''; render();
+    (neighbor ? $(`[data-mail-open="${neighbor}"]`) : $('[data-testid="mail-new"]'))?.focus(); // 焦点落相邻行，不落 body
+    let undone = false;
+    toast(act === 'delete' ? '邮件已删除' : fromFolder === 'inbox' ? '邮件已归档' : '已取消归档', { label: '撤销', fn: () => {
+      if (undone) return; undone = true;
+      if (act === 'delete') { if (!S.mails.some(m => m.id === snap.id)) S.mails.splice(Math.min(idx, S.mails.length), 0, snap); }
+      else { const m = S.mails.find(x => x.id === snap.id); if (m) m.folder = fromFolder; }
+      render(); $(`[data-mail-open="${snap.id}"]`)?.focus();
+    } });
+  };
+  $('[data-mail-archive]', root)?.addEventListener('click', () => mailLeaveDetail('archive'));
+  $('[data-mail-del]', root)?.addEventListener('click', () => mailLeaveDetail('delete'));
   // generic mock
   let mockCount = 0;
   $('[data-mock-act]', root)?.addEventListener('click', e => {
@@ -1397,6 +1547,12 @@ export function init() {
     if (S.overlay) { if (e.key === 'Escape') setOverlay(''); return; }
     if (e.key === 'Escape' && S.screen === 'app' && S.app === 'messages' && msgThread) { // 输入框聚焦也回列表，草稿保留
       const backId = msgThread; msgThread = ''; render(); $(`[data-msg-thread="${backId}"]`)?.focus(); return; }
+    if (e.key === 'Escape' && S.screen === 'app' && S.app === 'mail' && (mailOpen || mailCompose)) { // 写信 Esc 丢弃草稿（与离开一致），详情 Esc 回列表
+      const backId = mailOpen; const dirty = mailCompose && (mailDraft.to.trim() || mailDraft.subject.trim() || mailDraft.body.trim());
+      mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; render();
+      (backId ? $(`[data-mail-open="${backId}"]`) : $('[data-testid="mail-new"]'))?.focus();
+      if (dirty) toast('邮件草稿已丢弃');
+      return; }
     const ae = document.activeElement as HTMLElement | null;
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
     if (S.screen === 'home') {

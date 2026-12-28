@@ -8,6 +8,6 @@ export const APPS:AppMeta[]=[
  {id:'clock',name:'时钟',icon:'🕐',hue:250,page:1,tags:['core']},{id:'maps',name:'地图',icon:'🗺️',hue:150,page:1,tags:['mock']},
  {id:'files',name:'文件',icon:'🗂️',hue:205,page:1,tags:['mock']},{id:'health',name:'健康',icon:'❤️',hue:355,page:1,tags:['mock']},
  {id:'wallet',name:'钱包',icon:'👛',hue:265,page:1,tags:['mock']},{id:'store',name:'商店',icon:'🛍️',hue:215,page:1,tags:['mock']},
- {id:'phone',name:'电话',icon:'📞',hue:125,page:1,dock:true,tags:['core']},{id:'mail',name:'邮件',icon:'✉️',hue:205,page:1,dock:true,tags:['mock']},
+ {id:'phone',name:'电话',icon:'📞',hue:125,page:1,dock:true,tags:['core']},{id:'mail',name:'邮件',icon:'✉️',hue:205,page:1,dock:true,tags:['core']},
 ];
 export const appById=(id:string)=>APPS.find(a=>a.id===id);
