@@ -6,6 +6,7 @@ import { calc, fmt } from '../../lib/calc';
 import { swipeDir, longPressMs } from '../../lib/perf';
 import { progressPct } from '../../motion/progress';
 import { normalizeWallet, defaultWallet, expiryStatus, fmtMoney, sortedCards } from '../../lib/wallet';
+import { normalizeStore, defaultStore, visibleApps, updatesList, compareVersion } from '../../lib/store';
 import { normalizeHealth, defaultHealth, ensureToday, weekStats, ringPct, fmtSleep, addDaysISO } from '../../lib/health';
 
 describe('registry', () => {
@@ -244,5 +245,28 @@ describe('wallet', () => {
     expect(expiryStatus('', today).status).toBe('none');
     expect(fmtMoney(3650)).toBe('¥36.50'); expect(fmtMoney(-500)).toBe('-¥5.00'); expect(fmtMoney(0)).toBe('¥0.00');
     expect(defaultWallet(today).cards[1]!.expiry).toBe(addDaysISO(today, 5)); // 种子相对今天
+  });
+});
+
+describe('store', () => {
+  it('normalize: whitelist/proto keys, legal old version kept, illegal/future -> catalog, wishlist dedupe', () => {
+    const st = normalizeStore({ installed: { 'focus-timer': '2.0.0', 'lofi-radio': '9.9.9', 'plant-care': 'bad', ghost: '1.0.0', '__proto__': '1.0.0', 'qr-tool': 3 },
+      wishlist: ['pixel-quest', 'pixel-quest', 'ghost', 42, 'mind-map'] });
+    expect(st.installed).toEqual({ 'focus-timer': '2.0.0', 'lofi-radio': '2.0.0', 'plant-care': '1.1.0', 'qr-tool': '4.0.0' }); // 旧版保留=可更新，未来/非法回目录
+    expect(st.wishlist).toEqual(['pixel-quest', 'mind-map']);
+    expect(updatesList(st).map(a => a.id)).toEqual(['focus-timer']); // 可更新派生不持久化
+    expect(normalizeStore(null)).toEqual(defaultStore()); // 整表非对象回种子
+    expect(normalizeStore({ installed: 'x', wishlist: 'y' })).toEqual({ installed: {}, wishlist: [] }); // 字段独立回退
+    expect(compareVersion('2.0', '2.0.0')).toBe(0); expect(compareVersion('1.10.0', '1.9.9')).toBeGreaterThan(0);
+  });
+  it('visibleApps: tab set, category only on today, search name/desc trim case-insensitive', () => {
+    const st = defaultStore();
+    expect(visibleApps(st, 'today', '全部', '')).toHaveLength(12);
+    expect(visibleApps(st, 'today', '工具', '').map(a => a.id)).toEqual(['qr-tool', 'unit-convert', 'photo-compress']);
+    expect(visibleApps(st, 'installed', '工具', '').map(a => a.id)).toEqual(['focus-timer', 'lofi-radio', 'plant-care']); // 非今日不叠分类
+    expect(visibleApps(st, 'updates', '全部', '').map(a => a.id)).toEqual(['focus-timer', 'plant-care']);
+    expect(visibleApps(st, 'wishlist', '全部', '').map(a => a.id)).toEqual(['pixel-quest']);
+    expect(visibleApps(st, 'today', '全部', ' 番茄 ')).toHaveLength(1); // 搜索简介
+    expect(visibleApps(st, 'today', '全部', '不存在的词')).toHaveLength(0);
   });
 });

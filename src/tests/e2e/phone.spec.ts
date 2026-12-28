@@ -1355,3 +1355,86 @@ test('round15 wallet: dirty healing, code tail-only, orphan txn, expired badge, 
   expect(stored.cards).toHaveLength(1); expect(stored.cards[0].balance).toBe(1235); // 自愈写回 round
   expect(stored.cards[0].code).toBe('4821');
 });
+
+test('round16 store: search/category, install progress+cancel, wishlist, detail uninstall-undo, update-all merged', async ({ page }) => {
+  await unlock(page);
+  await page.locator('[data-home-page="1"]').click();
+  await page.getByTestId('app-store').click();
+  await expect(page.getByTestId('app-store')).toBeVisible();
+  await expect(page.getByTestId('store-summary')).toContainText('不产生真实交易');
+  await expect(page.locator('[data-store-open]')).toHaveCount(12);
+  await expect(page.locator('[data-store-tab="updates"]')).toContainText('更新 (2)');
+  // 分类 + 搜索局部更新保焦点，Esc 清词
+  await page.locator('[data-store-cat="工具"]').click();
+  await expect(page.locator('[data-store-open]')).toHaveCount(3);
+  await page.locator('[data-store-cat="全部"]').click();
+  await page.locator('[data-store-search]').fill('番茄');
+  await expect(page.locator('[data-store-open]')).toHaveCount(1);
+  await expect(page.locator('[data-store-search]')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-store-open]')).toHaveCount(12);
+  // 获取：进度条 progressbar + 取消（取消后不安装，迟到完成被 token 丢弃）
+  await page.locator('[data-store-act="get:quick-note"]').click();
+  await expect(page.locator('[role="progressbar"]')).toHaveAttribute('aria-label', /正在安装 闪念笔记/);
+  await page.locator('[data-store-cancel="quick-note"]').click();
+  await expect(page.locator('[data-store-act="get:quick-note"]')).toBeVisible();
+  await page.waitForTimeout(900);
+  await expect(page.locator('[data-store-act="get:quick-note"]')).toBeVisible(); // 未幽灵安装
+  // 重新获取装完 -> 打开
+  await page.locator('[data-store-act="get:quick-note"]').click();
+  await expect(page.locator('[data-store-act="open:quick-note"]')).toBeVisible({ timeout: 3000 });
+  // 心愿单切换 aria-pressed
+  await page.locator('[data-store-wish="mind-map"]').click();
+  await expect(page.locator('[data-store-wish="mind-map"]')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('[data-store-tab="wishlist"]').click();
+  await expect(page.locator('[data-store-open]')).toHaveCount(2);
+  // 详情卸载 + 撤销恢复（不删心愿单：pixel-quest 仍在心愿单）
+  await page.locator('[data-store-tab="installed"]').click();
+  await page.locator('[data-store-open="lofi-radio"]').click();
+  await expect(page.getByTestId('app-store')).toContainText('已装 v2.0.0');
+  await page.getByTestId('store-uninstall').click();
+  await expect(page.locator('[data-store-open="lofi-radio"]')).toHaveCount(0);
+  await page.locator('.toast button').click({ force: true });
+  await expect(page.locator('[data-store-open="lofi-radio"]')).toBeVisible();
+  // 全部更新合并一条 toast，更新页签清空
+  await page.locator('[data-store-tab="updates"]').click();
+  await expect(page.locator('[data-store-open]')).toHaveCount(2);
+  await page.getByTestId('store-update-all').click();
+  await expect(page.getByTestId('store-empty')).toContainText('最新版本', { timeout: 4000 });
+  await expect(page.locator('.toast')).toContainText('已更新 2 个应用');
+  // 持久化
+  await page.reload();
+  await expect(page.getByTestId('app-store')).toBeVisible();
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('phone18:store') || '{}'));
+  expect(stored.installed['focus-timer']).toBe('2.1.0');
+  expect(stored.installed['quick-note']).toBe('1.4.2');
+  expect(stored.wishlist).toContain('pixel-quest');
+});
+
+test('round16 store: dirty healing, flight refuses new install, Esc detail back', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('phone18:store', JSON.stringify({
+    installed: { 'focus-timer': '2.0.0', 'lofi-radio': '9.9.9', ghost: '1.0.0' },
+    wishlist: ['mind-map', 'mind-map', 'ghost'] })));
+  await page.reload(); await unlock(page);
+  await page.locator('[data-home-page="1"]').click();
+  await page.getByTestId('app-store').click();
+  await expect(page.getByTestId('app-store')).toBeVisible();
+  await expect(page.locator('[data-store-tab="updates"]')).toContainText('更新 (1)'); // 合法旧版保留，未来版回目录
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('phone18:store') || '{}'));
+  expect(stored.installed).toEqual({ 'focus-timer': '2.0.0', 'lofi-radio': '2.0.0' }); // 自愈写回，未知 id 过滤
+  expect(stored.wishlist).toEqual(['mind-map']);
+  // 飞行模式：获取拒绝 toast、按钮不禁用、不排队
+  await page.evaluate(() => { const cc = JSON.parse(localStorage.getItem('phone18:control-center') || '{}'); cc.flight = true; localStorage.setItem('phone18:control-center', JSON.stringify(cc)); });
+  await page.reload();
+  await expect(page.getByTestId('app-store')).toBeVisible();
+  await expect(page.getByTestId('store-summary')).toContainText('飞行模式已开启');
+  await expect(page.locator('[data-store-act="get:quick-note"]')).toBeEnabled();
+  await page.locator('[data-store-act="get:quick-note"]').click();
+  await expect(page.locator('.toast')).toContainText('飞行模式');
+  await expect(page.locator('[data-store-act="get:quick-note"]')).toBeVisible(); // 未开始安装
+  // 详情 Esc 回列表焦点落原行
+  await page.locator('[data-store-open="mind-map"]').click();
+  await expect(page.getByTestId('app-store')).toContainText('枝叶脑图');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-store-open="mind-map"]')).toBeFocused();
+});

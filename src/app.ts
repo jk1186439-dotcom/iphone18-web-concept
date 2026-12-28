@@ -15,6 +15,7 @@ import { normalizeBrowserUrl, browserTitle } from './lib/browser';
 import { PLACES, placeById, routePlan, fmtDistance, navProgress, MODE_NAMES as TRAVEL_NAMES, type TravelMode, type RoutePlan } from './lib/maps';
 import { normalizeHealth, defaultHealth, ensureToday, weekWindow, weekStats, ringPct, fmtSleep, validHeart, STEPS_MAX, WATER_MAX, SLEEP_MAX, type HealthState } from './lib/health';
 import { normalizeWallet, defaultWallet, expiryStatus, sortedCards, fmtMoney, moneyLabel, KIND_META as WALLET_KIND, CARD_KINDS as WALLET_KINDS, CARDS_MAX, TXNS_MAX, BALANCE_MAX, type WalletState, type CardKind } from './lib/wallet';
+import { CATALOG, STORE_CATS, catalogById, normalizeStore, defaultStore, isInstalled, hasUpdate, updatesList, visibleApps, type StoreState, type StoreTab, type StoreCat, type StoreApp } from './lib/store';
 import { FILE_KINDS, FILE_QUOTA, KIND_META, fmtSize, utf8Bytes, validFileName, uniqueName, visibleFiles, storageUsed, trashUsed, type FileItem, type FileCat, type FileSort } from './lib/files';
 
 type Theme = 'light' | 'dark' | 'glass' | 'oled';
@@ -89,6 +90,7 @@ const S = {
   files: loadJSON<unknown>(store, 'phone18:files', defaultFiles()) as FileItem[],
   health: loadJSON<unknown>(store, 'phone18:health', null) as HealthState,
   wallet: loadJSON<unknown>(store, 'phone18:wallet', null) as WalletState,
+  storeApp: loadJSON<unknown>(store, 'phone18:store', null) as StoreState,
   timerSec: 300, callSec: 0,
 };
 const TRACKS = [
@@ -173,6 +175,8 @@ S.files = Array.isArray(S.files) ? S.files.filter(f => f && typeof f.id === 'str
 S.health = normalizeHealth(S.health, localISO(new Date())); ensureToday(S.health, localISO(new Date()));
 // 钱包校验：逐条过滤、code 只留尾号、余额分整数 clamp、txns 全局上限、defaultId 回落
 S.wallet = normalizeWallet(S.wallet, localISO(new Date()));
+// 商店校验：白名单 id、合法旧版保留（可更新派生）、wishlist 独立去重
+S.storeApp = normalizeStore(S.storeApp);
 { const seen: FileItem[] = []; S.files.forEach(f => { f.name = uniqueName(f.name, seen, f.id); seen.push(f); }); } // 截断/脏数据造成的重名载入消歧自愈
 const mailUnread = () => S.mails.filter(m => m.folder === 'inbox' && !m.read).length; // 未读单一真源：仅收件箱未读，归档/星标未读不进角标
 const unreadTotal = () => S.threads.reduce((n, t) => n + t.unread, 0); // 未读单一真源：会话 unread，不与通知中心互串
@@ -246,9 +250,9 @@ function persist() {
   saveJSON(store, 'phone18:control-center', S.cc); saveJSON(store, 'phone18:gallery', S.gallery);
   saveJSON(store, 'phone18:notes', S.notes); saveJSON(store, 'phone18:calendar', S.events);
   saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:recent', S.recent); saveJSON(store, 'phone18:weather', S.weather);
-  saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls); saveJSON(store, 'phone18:alarms', S.alarms); saveJSON(store, 'phone18:mail', S.mails); saveJSON(store, 'phone18:maps', S.maps); saveJSON(store, 'phone18:files', S.files); saveJSON(store, 'phone18:health', S.health); saveJSON(store, 'phone18:wallet', S.wallet);
+  saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls); saveJSON(store, 'phone18:alarms', S.alarms); saveJSON(store, 'phone18:mail', S.mails); saveJSON(store, 'phone18:maps', S.maps); saveJSON(store, 'phone18:files', S.files); saveJSON(store, 'phone18:health', S.health); saveJSON(store, 'phone18:wallet', S.wallet); saveJSON(store, 'phone18:store', S.storeApp);
   saveJSON(store, 'phone18:lastRoute', location.hash);
-  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta), maps: S.maps, nav: navState ? navState.plan.placeId : '', files: S.files.map(f => f.id), filesTrash: S.files.filter(f => f.trashed).length, health: { goal: S.health.goal, waterGoal: S.health.waterGoal, days: S.health.days.map(d => ({ ...d })) }, wallet: { cards: S.wallet.cards.map(c => c.id), defaultId: S.wallet.defaultId, txns: S.wallet.txns.length } };
+  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta), maps: S.maps, nav: navState ? navState.plan.placeId : '', files: S.files.map(f => f.id), filesTrash: S.files.filter(f => f.trashed).length, health: { goal: S.health.goal, waterGoal: S.health.waterGoal, days: S.health.days.map(d => ({ ...d })) }, wallet: { cards: S.wallet.cards.map(c => c.id), defaultId: S.wallet.defaultId, txns: S.wallet.txns.length }, storeApp: { installed: { ...S.storeApp.installed }, wishlist: [...S.storeApp.wishlist], updates: updatesList(S.storeApp).map(a => a.id) } };
 }
 function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
@@ -537,6 +541,105 @@ function walletApply(cardId: string, amount: number, label: string): boolean { /
     c.balance -= t.amount; S.wallet.txns = S.wallet.txns.filter(x => x.id !== t.id); render();
     toast(`已撤销${label}，${c.title} 余额 ${fmtMoney(c.balance)}（模拟）`); } });
   return true;
+}
+
+// 商店内存态（不持久化）：页签/分类/搜索/详情；安装进度独立 Map+token，不进 cleanup timers，
+// 离开 App/锁屏/开浮层继续，取消清 timer+token 丢弃迟到完成；飞行只拒新发起、不中断已开始、不排队
+let storeTab = 'today' as StoreTab; let storeCat = '全部' as StoreCat | '全部'; let storeQuery = ''; let storeOpen = '';
+interface InstallJob { kind: 'install' | 'update'; pct: number; token: number; handle: number }
+const installing = new Map<string, InstallJob>(); let installSeq = 0;
+let storeBatch: { ids: Set<string>; done: number } | null = null; // 全部更新合并一条 toast
+const storeMeta = (a: StoreApp) => `${a.cat} · ★ ${a.rating.toFixed(1)} · ${a.sizeMB} MB · v${a.version}`;
+const storeRowLabel = (a: StoreApp) => {
+  const job = installing.get(a.id);
+  const state = job ? (job.kind === 'install' ? '正在安装' : '正在更新')
+    : isInstalled(S.storeApp, a.id) ? (hasUpdate(S.storeApp, a) ? `已安装 v${S.storeApp.installed[a.id]}，可更新到 v${a.version}` : `已安装 v${S.storeApp.installed[a.id]}`) : '未安装';
+  return `${a.name}，${a.cat}，评分 ${a.rating.toFixed(1)} 分，${a.sizeMB} MB，${state}${S.storeApp.wishlist.includes(a.id) ? '，已加入心愿单' : ''}`;
+};
+function storeActHTML(a: StoreApp): string { // 按钮 label 随状态；安装/更新中只给取消（不可卸载）
+  const job = installing.get(a.id);
+  if (job) return `<span class="loadbar" style="width:72px" data-store-progress="${a.id}" role="progressbar" aria-label="${job.kind === 'install' ? '正在安装' : '正在更新'} ${esc(a.name)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${job.pct}" aria-valuetext="${job.kind === 'install' ? '正在安装' : '正在更新'} ${esc(a.name)}，${job.pct}%"><i style="width:${job.pct}%"></i></span>
+    <button data-store-cancel="${a.id}" aria-label="取消${job.kind === 'install' ? '安装' : '更新'} ${esc(a.name)}">取消</button>`;
+  if (!isInstalled(S.storeApp, a.id)) return `<button class="primary" data-store-act="get:${a.id}" aria-label="获取 ${esc(a.name)}（模拟安装）">获取</button>`;
+  if (hasUpdate(S.storeApp, a)) return `<button class="primary" data-store-act="update:${a.id}" aria-label="更新 ${esc(a.name)} 到 v${a.version}（模拟）">更新</button>
+    <button data-store-act="open:${a.id}" aria-label="打开 ${esc(a.name)}（模拟）">打开</button>`;
+  return `<button data-store-act="open:${a.id}" aria-label="打开 ${esc(a.name)}（模拟）">打开</button>`;
+}
+function storeListHTML(): string {
+  const list = visibleApps(S.storeApp, storeTab, storeCat, storeQuery);
+  if (!list.length) return `<div class="empty" data-testid="store-empty">${storeQuery.trim() ? '没有匹配的应用' : storeTab === 'installed' ? '还没有已安装应用，去「今日」获取' : storeTab === 'wishlist' ? '心愿单是空的，点应用旁的 ♡ 加入' : storeTab === 'updates' ? '全部应用已是最新版本' : '此分类暂无应用'}</div>`;
+  return list.map(a => `<div class="thread-row"><button class="thread-main" data-store-open="${a.id}" aria-label="${esc(storeRowLabel(a))}">
+    <span style="font-size:24px" aria-hidden="true">${a.icon}</span>
+    <span style="flex:1;min-width:0"><b>${esc(a.name)}</b><span class="thread-preview">${esc(storeMeta(a))}${isInstalled(S.storeApp, a.id) && hasUpdate(S.storeApp, a) ? ` · 已装 v${S.storeApp.installed[a.id]}` : ''}</span></span></button>
+    <button class="iconbtn" data-store-wish="${a.id}" aria-pressed="${S.storeApp.wishlist.includes(a.id)}" aria-label="${S.storeApp.wishlist.includes(a.id) ? '移出心愿单' : '加入心愿单'} ${esc(a.name)}">${S.storeApp.wishlist.includes(a.id) ? '♥' : '♡'}</button>
+    ${storeActHTML(a)}</div>`).join('');
+}
+function storeCountText(): string {
+  const n = visibleApps(S.storeApp, storeTab, storeCat, storeQuery).length;
+  return storeQuery.trim() ? `找到 ${n} 个应用` : `共 ${n} 个应用`;
+}
+function finishInstall(id: string, token: number) { // 单一完成出口：token 不匹配（已取消/reset）丢弃，不依赖 DOM
+  const job = installing.get(id); if (!job || job.token !== token) return;
+  clearInterval(job.handle); installing.delete(id);
+  const app = catalogById(id); if (!app) return;
+  const wasFocusStore = Boolean((document.activeElement as HTMLElement | null)?.closest?.('[data-testid="app-store"]'));
+  S.storeApp.installed[id] = app.version;
+  announce(`store:${id}:${job.kind}:${Date.now()}`, job.kind === 'install' ? `${app.name} 已安装` : `${app.name} 已更新到 v${app.version}`);
+  let batchMsg = ''; const inBatch = Boolean(storeBatch && storeBatch.ids.has(id));
+  if (inBatch) { storeBatch!.ids.delete(id); storeBatch!.done++;
+    if (!storeBatch!.ids.size) { batchMsg = `已更新 ${storeBatch!.done} 个应用（模拟）`; storeBatch = null; } }
+  render();
+  if (wasFocusStore) $(`[data-store-act="open:${id}"]`)?.focus();
+  if (batchMsg) toast(batchMsg);
+  else if (!inBatch) toast(job.kind === 'install' ? `${app.name} 已安装（模拟）` : `${app.name} 已更新到 v${app.version}（模拟）`);
+}
+function startInstall(id: string, kind: 'install' | 'update'): boolean {
+  const app = catalogById(id); if (!app || installing.has(id)) return false; // 重复点忽略
+  if (kind === 'install' && isInstalled(S.storeApp, id)) return false;
+  if (kind === 'update' && !hasUpdate(S.storeApp, app)) return false;
+  if (S.cc.flight) { toast('飞行模式已开启，无法获取/更新应用（本地模拟不排队，关闭飞行后再试）'); return false; }
+  const token = ++installSeq;
+  const job: InstallJob = { kind, pct: 0, token, handle: 0 };
+  job.handle = window.setInterval(() => { // 独立 timer：cleanup/re-render 不清，离开商店继续
+    const cur = installing.get(id); if (!cur || cur.token !== token) return;
+    cur.pct = Math.min(100, cur.pct + 25);
+    if (cur.pct >= 100) { finishInstall(id, token); return; }
+    // 进度只直改节点（全量 re-render 会 detach 取消按钮，用户点不到）；不在商店页时只更新状态
+    const bar = document.querySelector<HTMLElement>(`[data-store-progress="${id}"]`);
+    if (bar) { bar.setAttribute('aria-valuenow', String(cur.pct));
+      bar.setAttribute('aria-valuetext', `${cur.kind === 'install' ? '正在安装' : '正在更新'} ${app.name}，${cur.pct}%`);
+      const fill = bar.querySelector('i'); if (fill) fill.style.width = cur.pct + '%'; }
+  }, 150);
+  installing.set(id, job);
+  announce(`store:${id}:start:${token}`, kind === 'install' ? `正在安装 ${app.name}` : `正在更新 ${app.name}`);
+  render();
+  $(`[data-store-cancel="${id}"]`)?.focus();
+  return true;
+}
+function cancelInstall(id: string) {
+  const job = installing.get(id); if (!job) return;
+  clearInterval(job.handle); installing.delete(id);
+  const app = catalogById(id);
+  if (storeBatch && storeBatch.ids.delete(id) && !storeBatch.ids.size) {
+    const done = storeBatch.done; storeBatch = null;
+    render(); if (done) toast(`已更新 ${done} 个应用（模拟）`); else toast(`已取消${job.kind === 'install' ? '安装' : '更新'} ${app?.name ?? ''}`);
+  } else { render(); toast(`已取消${job.kind === 'install' ? '安装' : '更新'} ${app?.name ?? ''}`); }
+  announce(`store:${id}:cancel:${job.token}`, `已取消${job.kind === 'install' ? '安装' : '更新'} ${app?.name ?? ''}`);
+  $(`[data-store-act$=":${id}"]`)?.focus();
+}
+function uninstallApp(id: string) {
+  const app = catalogById(id); if (!app || installing.has(id) || !isInstalled(S.storeApp, id)) return; // 安装中不可卸载
+  const version = S.storeApp.installed[id]!;
+  delete S.storeApp.installed[id]; // 不删心愿单
+  if (storeOpen === id) storeOpen = ''; // 详情卸载回列表（同钱包删卡）
+  render();
+  const rows = $$('[data-store-open]'); (rows[0] ?? $('[data-testid="store-summary"]'))?.focus?.();
+  let undone = false;
+  toast(`已卸载 ${app.name}（模拟）`, { label: '撤销', fn: () => {
+    if (undone) return; undone = true;
+    if (isInstalled(S.storeApp, id) || installing.has(id)) { toast(`${app.name} 已重新安装，撤销已跳过`); return; } // 窗口内重装不覆盖
+    S.storeApp.installed[id] = version; render(); $(`[data-store-open="${id}"]`)?.focus();
+    toast(`已恢复 ${app.name} v${version}（模拟）`); } });
 }
 function appHTML(id: string): string {
   switch (id) {
@@ -903,6 +1006,32 @@ function appHTML(id: string): string {
         : '<div class="empty" data-testid="wallet-empty">卡包是空的，点右上角 ＋ 添加模拟卡片</div>'}
       <div class="card"><b>全部交易记录</b>${S.wallet.txns.length ? S.wallet.txns.map(walletTxnHTML).join('') : '<p class="muted">暂无记录，充值/消费后显示在这里（模拟）</p>'}</div>
       </div></div>`; }
+    case 'store': {
+      const cur = catalogById(storeOpen);
+      if (cur) { const wished = S.storeApp.wishlist.includes(cur.id);
+        return `<div class="appview" data-testid="app-store">${appHead('商店', '<button class="iconbtn" data-store-back aria-label="返回商店列表">‹</button>')}<div class="scroll">
+        <div class="card spot" style="text-align:center;padding:24px 18px"><div style="font-size:48px" aria-hidden="true">${cur.icon}</div>
+          <b style="font-size:20px">${esc(cur.name)}</b>
+          <p class="muted" style="margin:6px 0">${esc(storeMeta(cur))}${isInstalled(S.storeApp, cur.id) ? ` · 已装 v${S.storeApp.installed[cur.id]}` : ''}</p>
+          <p>${esc(cur.desc)}</p>
+          <div class="seg" style="justify-content:center;align-items:center">${storeActHTML(cur)}
+            <button data-store-wish="${cur.id}" aria-pressed="${wished}" aria-label="${wished ? '移出心愿单' : '加入心愿单'} ${esc(cur.name)}">${wished ? '♥ 已在心愿单' : '♡ 加入心愿单'}</button>
+            ${isInstalled(S.storeApp, cur.id) && !installing.has(cur.id) ? `<button data-store-uninstall="${cur.id}" data-testid="store-uninstall" aria-label="卸载 ${esc(cur.name)}">卸载</button>` : ''}</div>
+          <p class="muted">本地模拟商店：获取/更新/卸载均为模拟，不下载真实应用，不产生真实交易。</p></div>
+        </div></div>`; }
+      const ups = updatesList(S.storeApp);
+      const TABS: [StoreTab, string][] = [['today', '今日'], ['installed', '已安装'], ['wishlist', '心愿单'], ['updates', `更新${ups.length ? ` (${ups.length})` : ''}`]];
+      return `<div class="appview" data-testid="app-store">${appHead('商店')}<div class="scroll">
+      <p class="muted" style="padding:4px 18px 0" data-testid="store-summary" tabindex="-1">本地模拟商店：目录与安装均为模拟，不下载真实应用，不产生真实交易。${S.cc.flight ? '飞行模式已开启，获取/更新暂不可用（不排队）。' : ''}</p>
+      <div class="seg" style="padding:0 16px" role="group" aria-label="商店页签">${TABS.map(([k, l]) =>
+        `<button data-store-tab="${k}" aria-pressed="${storeTab === k}">${l}</button>`).join('')}</div>
+      ${storeTab === 'today' ? `<div class="seg" style="padding:0 16px" role="group" aria-label="应用分类">${(['全部', ...STORE_CATS] as const).map(c =>
+        `<button data-store-cat="${c}" aria-pressed="${storeCat === c}">${c}</button>`).join('')}</div>` : ''}
+      <div style="padding:2px 16px 6px"><input class="field" type="search" data-store-search value="${esc(storeQuery)}" placeholder="搜索应用…" aria-label="搜索应用">
+      <p class="muted" aria-live="polite" data-store-count style="margin:8px 2px 0">${storeCountText()}${storeQuery.trim() ? ' <button data-store-clear-search>清除搜索</button>' : ''}</p></div>
+      ${storeTab === 'updates' && ups.length ? `<div class="seg" style="padding:0 16px 8px"><button class="primary" data-store-update-all data-testid="store-update-all">全部更新（${ups.length}）</button></div>` : ''}
+      <div data-store-list>${storeListHTML()}</div>
+      </div></div>`; }
     default: { const a = appById(id); if (!a) return `<div class="appview">${appHead('应用')}<div class="empty">应用不存在</div></div>`;
       return `<div class="appview" data-testid="app-${id}">${appHead(a.name)}<div class="scroll">
       <div class="card spot" style="text-align:center;padding:30px 18px"><div style="font-size:56px">${a.icon}</div>
@@ -917,7 +1046,7 @@ function selectorFor(el: Element | null): string {
   if (!el || el === document.body) return '';
   const d = (el as HTMLElement).dataset || {};
   if (d.testid) return `[data-testid="${d.testid}"]`;
-  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill','timerPreset','swAct','alarmToggle','alarmDel','mailOpen','mailStar','mailTab','mapPlace','mapCat','mapMode','mapFav','mapStart','file','fileFav','fileCat','fileSort','fileDel','fileRestore','filePurge','healthAct','walletCard','walletAct','walletKind','walletDefault']) {
+  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill','timerPreset','swAct','alarmToggle','alarmDel','mailOpen','mailStar','mailTab','mapPlace','mapCat','mapMode','mapFav','mapStart','file','fileFav','fileCat','fileSort','fileDel','fileRestore','filePurge','healthAct','walletCard','walletAct','walletKind','walletDefault','storeOpen','storeAct','storeCancel','storeWish','storeTab','storeCat','storeSearch']) {
     if (k in d) { const attr = 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); return d[k] ? `[${attr}="${d[k]}"]` : `[${attr}]`; }
   }
   const label = el.getAttribute('aria-label');
@@ -931,6 +1060,7 @@ function render() {
   if (msgThread && !S.threads.some(t => t.id === msgThread)) { msgThread = ''; msgDraft = ''; }
   if (mailOpen && !S.mails.some(m => m.id === mailOpen)) mailOpen = '';
   if (walletOpen && !S.wallet.cards.some(c => c.id === walletOpen)) walletOpen = '';
+  if (storeOpen && !catalogById(storeOpen)) storeOpen = '';
   if (walletForm && !(S.screen === 'app' && S.app === 'wallet' && !S.overlay)) { // 离开钱包/开浮层：加卡草稿统一丢弃
     if (walletDraft.title.trim() || walletDraft.code.trim() || walletDraft.expiry) pendingToast = '加卡草稿已丢弃';
     walletForm = false; walletDraft = freshWalletDraft(); walletErr = ''; }
@@ -1334,9 +1464,9 @@ function closeResetDialog() {
   (resetTriggerSel ? $(resetTriggerSel) : null)?.focus(); // 触发按钮重建后按选择器重查
 }
 function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏，逐项列清单必然漏
-  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls', 'alarms', 'mail', 'maps', 'files', 'health', 'wallet'].forEach(k => store.remove('phone18:' + k));
+  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls', 'alarms', 'mail', 'maps', 'files', 'health', 'wallet', 'store'].forEach(k => store.remove('phone18:' + k));
   pendingReplies.forEach(h => clearTimeout(h)); pendingReplies.clear(); // reset 后旧回复不复活
-  S.health = defaultHealth(localISO(new Date())); heartDraft = ''; heartErr = false; S.wallet = defaultWallet(localISO(new Date())); walletOpen = ''; walletForm = false; walletDraft = freshWalletDraft(); walletErr = ''; lastWalletActAt = 0; S.threads = defaultThreads(); S.mails = defaultMails(); S.maps = { favs: [], recents: [] }; S.files = defaultFiles(); fileCat = 'all'; fileQuery = ''; fileSort = 'recent'; fileOpen = ''; fileDraft = null; lastFileCreateAt = 0; pendingFileFocus = false; navState = null; mapQuery = ''; mapCat = '全部'; mapSel = 'park'; mapMode = 'walk'; mailFolder = 'inbox'; mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; mailQuery = ''; lastMailSendAt = 0; S.calls = []; S.alarms = [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]; sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] }; alarmDraft = { time: '', label: '' }; stopTimer(); msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
+  installing.forEach(j => clearInterval(j.handle)); installing.clear(); storeBatch = null; S.storeApp = defaultStore(); storeTab = 'today'; storeCat = '全部'; storeQuery = ''; storeOpen = ''; S.health = defaultHealth(localISO(new Date())); heartDraft = ''; heartErr = false; S.wallet = defaultWallet(localISO(new Date())); walletOpen = ''; walletForm = false; walletDraft = freshWalletDraft(); walletErr = ''; lastWalletActAt = 0; S.threads = defaultThreads(); S.mails = defaultMails(); S.maps = { favs: [], recents: [] }; S.files = defaultFiles(); fileCat = 'all'; fileQuery = ''; fileSort = 'recent'; fileOpen = ''; fileDraft = null; lastFileCreateAt = 0; pendingFileFocus = false; navState = null; mapQuery = ''; mapCat = '全部'; mapSel = 'park'; mapMode = 'walk'; mailFolder = 'inbox'; mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; mailQuery = ''; lastMailSendAt = 0; S.calls = []; S.alarms = [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]; sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] }; alarmDraft = { time: '', label: '' }; stopTimer(); msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
   Object.assign(settings, { theme: 'light', speed: 1, reduced: systemReduced(), reducedManual: false, sound: true });
   S.notifs = defaultNotifs(); S.notes = defaultNotes();
   S.gallery = { count: 12, favs: [1, 4], shots: 0, deleted: [], meta: {} }; galView = -1; galZoom = 1; galSel.clear(); galSelect = false;
@@ -1908,6 +2038,43 @@ function bindApps(root: HTMLElement) {
     else if (act === 'spend5') walletApply(card.id, -500, '模拟消费');
     else if (act === 'redeem' && card.balance > 0) walletApply(card.id, -card.balance, '模拟核销');
   }));
+  // store（installed 唯一真源；安装中只取消不可卸载；全部更新跳过进行中、合并 toast）
+  const bindStoreRows = (scope: ParentNode) => {
+    $$('[data-store-open]', scope).forEach(b => b.addEventListener('click', () => { storeOpen = b.dataset.storeOpen!; render(); $('[data-store-back]')?.focus(); }));
+    $$('[data-store-wish]', scope).forEach(b => b.addEventListener('click', () => {
+      const id = b.dataset.storeWish!; const app = catalogById(id); if (!app) return;
+      const on = S.storeApp.wishlist.includes(id);
+      S.storeApp.wishlist = on ? S.storeApp.wishlist.filter(x => x !== id) : [...S.storeApp.wishlist, id];
+      render(); $(`[data-store-wish="${id}"]`)?.focus();
+      toast(on ? `${app.name} 已移出心愿单` : `${app.name} 已加入心愿单`); }));
+    $$('[data-store-act]', scope).forEach(b => b.addEventListener('click', () => {
+      const [act, id] = b.dataset.storeAct!.split(':'); const app = catalogById(id!); if (!app) return;
+      if (act === 'get') startInstall(id!, 'install');
+      else if (act === 'update') startInstall(id!, 'update');
+      else if (act === 'open') toast(`模拟打开 ${app.name}（概念应用，无真实程序）`); }));
+    $$('[data-store-cancel]', scope).forEach(b => b.addEventListener('click', () => cancelInstall(b.dataset.storeCancel!)));
+    $$('[data-store-uninstall]', scope).forEach(b => b.addEventListener('click', () => uninstallApp(b.dataset.storeUninstall!)));
+  };
+  bindStoreRows(root);
+  $('[data-store-back]', root)?.addEventListener('click', () => { const backId = storeOpen; storeOpen = ''; render(); $(`[data-store-open="${backId}"]`)?.focus(); });
+  $$('[data-store-tab]', root).forEach(b => b.addEventListener('click', () => { storeTab = b.dataset.storeTab as StoreTab; render(); $(`[data-store-tab="${storeTab}"]`)?.focus(); }));
+  $$('[data-store-cat]', root).forEach(b => b.addEventListener('click', () => { storeCat = b.dataset.storeCat as StoreCat | '全部'; render(); $(`[data-store-cat="${storeCat}"]`)?.focus(); }));
+  $('[data-store-update-all]', root)?.addEventListener('click', () => {
+    if (S.cc.flight) { toast('飞行模式已开启，无法更新应用（本地模拟不排队，关闭飞行后再试）'); return; }
+    const targets = updatesList(S.storeApp).filter(a => !installing.has(a.id)); // 跳过进行中
+    if (!targets.length) { toast('没有可更新的应用'); return; }
+    storeBatch = { ids: new Set(targets.map(a => a.id)), done: 0 };
+    targets.forEach(a => startInstall(a.id, 'update'));
+    $('[data-testid="store-update-all"]')?.focus();
+  });
+  const bindStoreMeta = (scope: ParentNode) => $('[data-store-clear-search]', scope)?.addEventListener('click', () => {
+    storeQuery = ''; render(); $<HTMLInputElement>('[data-store-search]')?.focus(); });
+  bindStoreMeta(root);
+  $<HTMLInputElement>('[data-store-search]', root)?.addEventListener('input', e => { // 局部更新列表保焦点
+    storeQuery = (e.target as HTMLInputElement).value;
+    const list = $('[data-store-list]'); if (list) { list.innerHTML = storeListHTML(); bindStoreRows(list); }
+    const count = $('[data-store-count]'); if (count) { count.innerHTML = `${storeCountText()}${storeQuery.trim() ? ' <button data-store-clear-search>清除搜索</button>' : ''}`; bindStoreMeta(count); }
+  });
   // generic mock
   let mockCount = 0;
   $('[data-mock-act]', root)?.addEventListener('click', e => {
@@ -2062,6 +2229,11 @@ export function init() {
         walletForm = false; walletDraft = freshWalletDraft(); walletErr = ''; render(); $('[data-testid="wallet-add-toggle"]')?.focus();
         if (dirty) toast('加卡草稿已丢弃'); return; }
       if (walletOpen) { const backId = walletOpen; walletOpen = ''; render(); $(`[data-wallet-card="${backId}"]`)?.focus(); }
+      return; }
+    if (e.key === 'Escape' && S.screen === 'app' && S.app === 'store') {
+      const ae2 = document.activeElement as HTMLElement | null;
+      if (ae2?.dataset && 'storeSearch' in ae2.dataset) { if (storeQuery) { storeQuery = ''; render(); $<HTMLInputElement>('[data-store-search]')?.focus(); } else ae2.blur(); return; }
+      if (storeOpen) { const backId = storeOpen; storeOpen = ''; render(); $(`[data-store-open="${backId}"]`)?.focus(); }
       return; }
     if (e.key === 'Escape' && S.screen === 'app' && S.app === 'maps') {
       const ae0 = document.activeElement as HTMLElement | null;
