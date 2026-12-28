@@ -18,6 +18,9 @@ interface Settings { theme: Theme; speed: number; reduced: boolean; reducedManua
 interface Notif { id: string; app: string; icon: string; hue: number; title: string; body: string; time: string }
 interface Note { id: string; title: string; body: string; updated: string; updatedAt: number }
 interface CalEvent { id: string; date: string; title: string }
+interface Msg { id: string; from: 'me' | 'them'; text: string; at: number }
+interface Thread { id: string; name: string; hue: number; unread: number; msgs: Msg[] }
+interface CallRec { id: string; number: string; at: number; dur: number }
 
 const store = createStorage();
 const systemReduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -31,6 +34,17 @@ const defaultNotes = (): Note[] => [
   { id: 'note1', title: '概念机灵感', body: '灵动岛不只是状态显示，要让它成为正在发生的事。', updated: '今天', updatedAt: Date.now() },
   { id: 'note2', title: '周末清单', body: '去南湖拍一组照片，试试新相机的色彩。', updated: '昨天', updatedAt: Date.now() - 86400000 },
 ];
+const defaultThreads = (): Thread[] => { const now = Date.now(); return [
+  { id: 't-xiaolin', name: '小林', hue: 130, unread: 1, msgs: [
+    { id: 'm1', from: 'them', text: '概念机的新交互看了吗？', at: now - 3600000 },
+    { id: 'm2', from: 'me', text: '看了，灵动岛展开很丝滑', at: now - 3500000 },
+    { id: 'm3', from: 'them', text: '对，滑动切换活动那个手感绝了', at: now - 600000 } ] },
+  { id: 't-design', name: '设计评审组', hue: 265, unread: 0, msgs: [
+    { id: 'm4', from: 'them', text: '今天 15:00 评审，带上最新原型', at: now - 7200000 } ] },
+  { id: 't-azhe', name: '阿哲', hue: 200, unread: 0, msgs: [
+    { id: 'm5', from: 'me', text: '周末去南湖拍照？', at: now - 86400000 },
+    { id: 'm6', from: 'them', text: '好啊，试试新相机的色彩', at: now - 86000000 } ] },
+]; };
 const S = {
   screen: 'lock', app: '', unlocked: false, overlay: '' as '' | 'control' | 'notifs' | 'switcher' | 'island' | 'search',
   homePage: 0, jiggle: false, islandMode: 'idle' as 'idle' | 'music' | 'timer' | 'record' | 'nav' | 'call',
@@ -42,6 +56,8 @@ const S = {
   music: loadJSON(store, 'phone18:music', { track: 0, pos: 24, playing: false, repeat: 'all' as 'off' | 'all' | 'one', shuffle: false }),
   weather: loadJSON(store, 'phone18:weather', { city: '嘉兴', unit: 'C' as 'C' | 'F', offset: {} as Record<string, number>, updatedAt: 0, refreshCount: 0 }),
   recent: loadJSON<string[] | null>(store, 'phone18:recent', null) as unknown as string[], // 运行时可能为 null（首载种子），下方立即归一化
+  threads: loadJSON<unknown>(store, 'phone18:messages', defaultThreads()) as Thread[],
+  calls: loadJSON<unknown>(store, 'phone18:calls', []) as CallRec[],
   timerSec: 300, callSec: 0,
 };
 const TRACKS = [
@@ -83,6 +99,19 @@ S.events = Array.isArray(S.events) ? S.events.filter(e => e && typeof e.id === '
 S.notes = Array.isArray(S.notes) ? S.notes.filter(n => n && typeof n.id === 'string' && n.id && !n.id.includes('\0') && typeof n.title === 'string' && typeof n.body === 'string')
   .filter((n, i, a) => a.findIndex(x => x.id === n.id) === i)
   .map(n => ({ id: n.id, title: n.title.slice(0, 80), body: n.body.slice(0, 5000), updated: typeof n.updated === 'string' ? n.updated.slice(0, 20) : '', updatedAt: Number.isFinite(n.updatedAt) && n.updatedAt >= 0 ? n.updatedAt : 0 })) : defaultNotes();
+// 信息校验：嵌套递归过滤（脏消息不丢整会话），会话/消息 id 去重保首，未读非负整数，全部截断上限
+S.threads = Array.isArray(S.threads) ? S.threads.filter(t => t && typeof t.id === 'string' && t.id && typeof t.name === 'string' && t.name.trim())
+  .filter((t, i, a) => a.findIndex(x => x.id === t.id) === i).slice(0, 20)
+  .map(t => ({ id: t.id, name: t.name.slice(0, 30), hue: Number.isFinite(t.hue) ? ((t.hue % 360) + 360) % 360 : 130,
+    unread: Number.isInteger(t.unread) && t.unread > 0 ? Math.min(t.unread, 999) : 0,
+    msgs: (Array.isArray(t.msgs) ? t.msgs : []).filter(m => m && typeof m.id === 'string' && m.id && (m.from === 'me' || m.from === 'them') && typeof m.text === 'string' && m.text.trim())
+      .filter((m, i, a) => a.findIndex(x => x.id === m.id) === i).slice(-200)
+      .map(m => ({ id: m.id, from: m.from, text: m.text.slice(0, 500), at: Number.isFinite(m.at) && m.at >= 0 ? m.at : 0 })) })) : defaultThreads();
+// 通话记录校验：逐条过滤、号码字符集、id 去重、≤30 丢最旧
+S.calls = Array.isArray(S.calls) ? S.calls.filter(c => c && typeof c.id === 'string' && c.id && typeof c.number === 'string' && /^[0-9*#+]{1,20}$/.test(c.number))
+  .filter((c, i, a) => a.findIndex(x => x.id === c.id) === i).slice(0, 30)
+  .map(c => ({ id: c.id, number: c.number, at: Number.isFinite(c.at) && c.at >= 0 ? c.at : 0, dur: Number.isFinite(c.dur) && c.dur >= 0 ? Math.floor(c.dur) : 0 })) : [];
+const unreadTotal = () => S.threads.reduce((n, t) => n + t.unread, 0); // 未读单一真源：会话 unread，不与通知中心互串
 function noteWhen(n: Note): string {
   if (!n.updatedAt) return n.updated || '刚刚';
   const d = new Date(n.updatedAt); const hm = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -136,8 +165,9 @@ function persist() {
   saveJSON(store, 'phone18:control-center', S.cc); saveJSON(store, 'phone18:gallery', S.gallery);
   saveJSON(store, 'phone18:notes', S.notes); saveJSON(store, 'phone18:calendar', S.events);
   saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:recent', S.recent); saveJSON(store, 'phone18:weather', S.weather);
+  saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls);
   saveJSON(store, 'phone18:lastRoute', location.hash);
-  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) } };
+  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta) };
 }
 function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
@@ -188,15 +218,15 @@ function lockHTML() {
 }
 function homeHTML() {
   const pages = [0, 1].map(p => `<div class="page" data-page="${p}" ${p === S.homePage ? '' : 'inert'} style="transform:translateX(${(p - S.homePage) * 105}%);opacity:${p === S.homePage ? 1 : 0};pointer-events:${p === S.homePage ? 'auto' : 'none'}">
-    ${APPS.filter(a => a.page === p).map((a, i) => `<button class="appicon rise" style="animation-delay:${i * 35}ms" data-app="${a.id}" data-testid="app-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}`}">
-      ${a.id === 'messages' && S.notifs.length ? `<span class="badge pop">${S.notifs.length}</span>` : ''}${tile(a.hue, a.icon)}<span>${a.name}</span></button>`).join('')}</div>`).join('');
+    ${APPS.filter(a => a.page === p).map((a, i) => `<button class="appicon rise" style="animation-delay:${i * 35}ms" data-app="${a.id}" data-testid="app-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}${a.id === 'messages' && unreadTotal() ? `，${unreadTotal()} 条未读` : ''}`}">
+      ${a.id === 'messages' && unreadTotal() ? `<span class="badge pop" data-testid="msg-badge">${unreadTotal()}</span>` : ''}${tile(a.hue, a.icon)}<span>${a.name}</span></button>`).join('')}</div>`).join('');
   const dock = APPS.filter(a => a.dock);
   return `<div class="view"><div class="wallpaper"></div><div class="home ${S.jiggle ? 'jiggle' : ''}" data-testid="home-screen">
     ${S.jiggle ? '<button class="jiggle-done glass" data-jiggle-done data-testid="jiggle-done">完成</button>' : ''}
     <div class="pages" id="pages">${pages}</div>
     <button class="searchpill glass" data-search>🔍 搜索</button>
     <div class="dots" role="group" aria-label="主屏页面">${[0, 1].map(p => `<button data-home-page="${p}" aria-label="第 ${p + 1} 页" ${p === S.homePage ? 'aria-current="page"' : ''}><i class="${p === S.homePage ? 'on' : ''}"></i></button>`).join('')}</div>
-    <div class="dock glass">${dock.map(a => `<button class="appicon" data-app="${a.id}" data-testid="dock-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}`}">${tile(a.hue, a.icon)}</button>`).join('')}</div>
+    <div class="dock glass">${dock.map(a => `<button class="appicon" data-app="${a.id}" data-testid="dock-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}${a.id === 'messages' && unreadTotal() ? `，${unreadTotal()} 条未读` : ''}`}">${a.id === 'messages' && unreadTotal() ? `<span class="badge pop">${unreadTotal()}</span>` : ''}${tile(a.hue, a.icon)}</button>`).join('')}</div>
   </div></div>`;
 }
 function appHead(title: string, extra = '') {
@@ -239,7 +269,8 @@ function islandExpandedHTML() {
     <h3 style="margin-top:0">灵动岛活动</h3><div class="seg">${modes.map(([k, l]) => `<button data-island-mode="${k}" aria-pressed="${S.islandMode === k}">${l}</button>`).join('')}</div>
     <p class="muted">当前：${S.islandMode}。左右滑动灵动岛也可切换活动，点击收起。</p>
     ${S.islandMode === 'music' ? `<button class="primary" data-cc-play>${S.music.playing ? '⏸ 暂停' : '▶ 播放'} ${esc(TRACKS[S.music.track]!.title)}</button>` : ''}
-    ${S.islandMode === 'timer' ? `<button class="primary" data-timer-reset>重置 5:00</button>` : ''}</div>`;
+    ${S.islandMode === 'timer' ? `<button class="primary" data-timer-reset>重置 5:00</button>` : ''}
+    ${callMeta ? `<button class="primary" data-end-call data-testid="island-end-call" style="background:#ff3b30">挂断 ${esc(callMeta.number)}</button>` : ''}</div>`;
 }
 
 let camMode = '照片', camZoom = 1, camFront = false;
@@ -254,6 +285,48 @@ interface BrowserTab { hist: string[]; idx: number }
 const freshTabs = (): BrowserTab[] => [{ hist: ['concept://home'], idx: 0 }, { hist: ['concept://home'], idx: 0 }];
 let browserTab = 0; let browserTabs = freshTabs();
 const curTab = () => browserTabs[browserTab]!;
+// 信息/电话内存态（不持久化）：当前会话/草稿/拨号/通话/待回复。pendingReplies 独立于 cleanup 的 timers，re-render 不清掉回复
+let msgThread = ''; let msgDraft = ''; let msgNearBottom = true; let pendingMsgFocus = false; let replySeq = 0;
+const pendingReplies = new Map<string, number>();
+let dialNumber = ''; let callMeta: { number: string } | null = null;
+const REPLIES = ['收到，这个想法不错', '哈哈，确实丝滑', '好，就这么定', '等下我再看看细节', '概念演示而已，别当真哦'];
+function msgWhen(at: number): string {
+  if (!at) return '';
+  const d = new Date(at); const hm = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  return localISO(d) === localISO(new Date()) ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+function deliverReply(threadId: string) { // 到达矩阵：已删/reset 后丢弃；正看该会话不计未读；别处未读+1+播报；不抢焦点/草稿
+  pendingReplies.delete(threadId);
+  const t = S.threads.find(x => x.id === threadId); if (!t) return;
+  const text = REPLIES[replySeq++ % REPLIES.length]!;
+  t.msgs = [...t.msgs, { id: uid(), from: 'them' as const, text, at: Date.now() }].slice(-200);
+  const viewing = S.screen === 'app' && S.app === 'messages' && msgThread === threadId && !S.overlay;
+  if (!viewing) { t.unread = Math.min(999, t.unread + 1); announce('msg:' + threadId + ':' + Date.now(), `收到${t.name}的新消息`); }
+  // 用户在其他 App 输入时不整页 render 抢焦点/清未保存输入，仅落盘，角标下次 render 更新
+  if (viewing || S.screen !== 'app' || S.app === 'messages') render(); else persist();
+}
+function scheduleReply(threadId: string) {
+  if (pendingReplies.has(threadId)) return; // 连发多条只回一条
+  pendingReplies.set(threadId, window.setTimeout(() => deliverReply(threadId), 1000));
+}
+function endCallCore(): boolean { // 单一出口幂等：记记录+清态+岛按优先级回落；调用方决定 render
+  if (!callMeta && S.islandMode !== 'call') return false;
+  if (callMeta) {
+    const dur = callStartedAt ? Math.max(0, Math.floor((Date.now() - callStartedAt) / 1000)) : 0;
+    if (/^[0-9*#+]{1,20}$/.test(callMeta.number)) S.calls = [{ id: uid(), number: callMeta.number, at: Date.now(), dur }, ...S.calls].slice(0, 30);
+    callMeta = null;
+  }
+  callStartedAt = 0; S.callSec = 0;
+  if (S.islandMode === 'call') S.islandMode = 'idle';
+  refreshIsland(); announce('call:ended', '通话已结束');
+  return true;
+}
+function startCall(number: string) {
+  if (callMeta) { toast('正在通话中'); return; }
+  if (S.cc.flight) { toast('飞行模式开启中，无法拨打（模拟）'); return; } // 已通话中开飞行不挂断，仅拒新拨
+  callMeta = { number }; dialNumber = '';
+  requestIslandMode('call'); toast(`正在呼叫 ${number}（模拟，不拨打真实电话）`);
+}
 
 function calcHistHTML(): string {
   return calcState.hist.length ? calcState.hist.map((h, i) => `<button class="listrow" data-calc-hist-row="${i}" aria-label="历史 ${esc(h.text)}，点按填回结果"><span>${esc(h.text)}</span></button>`).join('')
@@ -398,6 +471,44 @@ function appHTML(id: string): string {
         `<button class="listrow" data-b-bookmark="${u}" ${u === url ? 'aria-current="page"' : ''}>${l}</button>`).join('')}</div>
       <div class="card"><b>历史</b> <button data-b-clear-hist style="float:right" ${tab.hist.length > 1 ? '' : 'disabled'}>清空</button>
       ${tab.hist.map((h, i) => `<button class="listrow" data-b-hist="${i}" ${i === tab.idx ? 'aria-current="page"' : ''} aria-label="历史 ${esc(h)}${i === tab.idx ? '（当前页）' : ''}"><span>${i === tab.idx ? '● ' : ''}${esc(h)}</span></button>`).join('')}</div></div></div>`; }
+    case 'messages': {
+      const t = S.threads.find(x => x.id === msgThread);
+      if (t) return `<div class="appview" data-testid="msg-thread-view">
+        <div class="apphead"><button class="iconbtn" data-msg-back aria-label="返回会话列表">‹</button><h1>${esc(t.name)}</h1></div>
+        <div class="chat-log" data-msg-log role="log" aria-live="off" aria-label="与${esc(t.name)}的对话">
+        ${t.msgs.map(m => `<div class="bubble ${m.from}"><span class="sr">${m.from === 'me' ? '我' : esc(t.name)}：</span>${esc(m.text)}<small>${msgWhen(m.at)}</small></div>`).join('') || '<div class="empty">暂无消息，发一条试试</div>'}</div>
+        <div class="composer"><input class="field" data-msg-input maxlength="500" value="${esc(msgDraft)}" placeholder="发送消息（模拟）…" aria-label="消息输入">
+        <button class="primary" data-msg-send data-testid="msg-send" ${msgDraft.trim() ? '' : 'disabled'}>发送</button></div></div>`;
+      const sorted = [...S.threads].sort((a, b) => (b.msgs[b.msgs.length - 1]?.at ?? 0) - (a.msgs[a.msgs.length - 1]?.at ?? 0));
+      return `<div class="appview" data-testid="app-messages">${appHead('信息')}
+        <p class="muted" style="padding:0 18px" data-testid="msg-summary">${unreadTotal() ? `${unreadTotal()} 条未读` : '没有未读消息'} · 本地模拟，不发送真实短信</p>
+        <div class="scroll">${sorted.length ? sorted.map(x => { const last = x.msgs[x.msgs.length - 1];
+          return `<div class="thread-row"><button class="thread-main" data-msg-thread="${x.id}" aria-label="与${esc(x.name)}的会话${x.unread ? `，${x.unread} 条未读` : ''}${last ? `，最后一条：${esc(last.text.slice(0, 30))}` : ''}">
+          <span class="avatar" style="background:linear-gradient(145deg,hsl(${x.hue} 85% 60%),hsl(${x.hue + 40} 80% 45%))" aria-hidden="true">${esc(x.name.slice(0, 1))}</span>
+          <span style="flex:1;min-width:0"><b>${esc(x.name)}</b><span class="thread-preview">${last ? esc(last.text) : '暂无消息'}</span></span>
+          <span class="muted">${last ? msgWhen(last.at) : ''}</span>${x.unread ? `<span class="unread-dot" data-testid="unread-${x.id}">${x.unread}</span>` : ''}</button>
+          <button class="iconbtn" data-msg-del="${x.id}" aria-label="删除与${esc(x.name)}的会话">✕</button></div>`; }).join('')
+        : '<div class="empty" data-testid="msg-empty">💬<br>暂无会话</div>'}</div></div>`; }
+    case 'phone': {
+      if (callMeta) return `<div class="appview" data-testid="app-phone">${appHead('电话')}
+        <div class="scroll" style="text-align:center;padding-top:36px">
+        <div style="font-size:54px" aria-hidden="true">📞</div>
+        <b style="font-size:26px" data-testid="call-number">${esc(callMeta.number)}</b>
+        <p class="muted">通话中（模拟，不拨打真实电话）· <span data-call-time data-testid="call-time">${fmtDur(S.callSec)}</span></p>
+        <button class="primary" data-end-call data-testid="end-call" style="background:#ff3b30;margin-top:18px">挂断</button>
+        <p class="muted">灵动岛同步显示通话时长，滑切离开通话也会挂断并记录。</p></div></div>`;
+      return `<div class="appview" data-testid="app-phone">${appHead('电话')}
+        <div class="scroll">
+        <div class="dial-num" data-dial-num aria-live="polite" aria-label="已输入号码">${esc(dialNumber) || '<span class="muted">输入号码</span>'}</div>
+        ${S.cc.flight ? '<p class="muted" style="text-align:center" data-testid="flight-hint">✈️ 飞行模式开启中，无法拨打</p>' : ''}
+        <div class="keypad">${['1','2','3','4','5','6','7','8','9','*','0','#','+'].map(k =>
+          `<button data-dial="${k}" aria-label="拨号键 ${k}">${k}</button>`).join('')}
+          <button data-dial-back aria-label="删除一位" ${dialNumber ? '' : 'disabled'}>⌫</button>
+          <button class="call-btn" data-dial-call data-testid="dial-call" aria-label="拨打${dialNumber ? ' ' + esc(dialNumber) : ''}" ${dialNumber ? '' : 'disabled'}>📞 拨打</button></div>
+        <div class="card"><b>最近通话</b> <button data-calls-clear style="float:right" ${S.calls.length ? '' : 'disabled'}>清空</button>
+        ${S.calls.length ? S.calls.map(c => `<button class="listrow" data-call-fill="${esc(c.number)}" aria-label="最近通话 ${esc(c.number)}，${msgWhen(c.at)}，时长 ${fmtDur(c.dur)}，点按填回号码"><span>📞 ${esc(c.number)}</span><span class="muted" style="margin-left:auto">${msgWhen(c.at)} · ${fmtDur(c.dur)}</span></button>`).join('')
+        : '<p class="muted">暂无通话记录</p>'}</div>
+        <p class="muted" style="text-align:center">模拟拨号，不拨打真实电话 · 支持键盘输入</p></div></div>`; }
     default: { const a = appById(id); if (!a) return `<div class="appview">${appHead('应用')}<div class="empty">应用不存在</div></div>`;
       return `<div class="appview" data-testid="app-${id}">${appHead(a.name)}<div class="scroll">
       <div class="card spot" style="text-align:center;padding:30px 18px"><div style="font-size:56px">${a.icon}</div>
@@ -405,7 +516,6 @@ function appHTML(id: string): string {
       <button class="primary" data-mock-act data-testid="mock-act">点我试试</button>
       <p class="muted" data-mock-count>已互动 0 次</p></div>
       ${id === 'clock' ? `<div class="card"><b>计时器</b><p class="muted">启动后灵动岛显示倒计时。</p><button class="primary" data-start-timer>开始 5 分钟计时</button></div>` : ''}
-      ${id === 'phone' ? `<div class="card"><b>模拟通话</b><p class="muted">不拨打真实电话。</p><button class="primary" data-start-call>模拟通话</button></div>` : ''}
       </div></div>`; }
   }
 }
@@ -414,7 +524,7 @@ function selectorFor(el: Element | null): string {
   if (!el || el === document.body) return '';
   const d = (el as HTMLElement).dataset || {};
   if (d.testid) return `[data-testid="${d.testid}"]`;
-  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow']) {
+  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill']) {
     if (k in d) { const attr = 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); return d[k] ? `[${attr}="${d[k]}"]` : `[${attr}]`; }
   }
   const label = el.getAttribute('aria-label');
@@ -425,6 +535,7 @@ function render() {
   if (S.jiggle && (S.screen !== 'home' || S.overlay)) S.jiggle = false;
   if (noteEdit && !(S.screen === 'app' && S.app === 'notes')) { noteEdit = ''; noteDraft = { title: '', body: '' }; } // 离开备忘录（锁屏/主屏/切 App）草稿不残留
   if (camRec.on && !(S.screen === 'app' && S.app === 'camera' && !S.overlay)) pendingToast = stopCamRec();
+  if (msgThread && !S.threads.some(t => t.id === msgThread)) { msgThread = ''; msgDraft = ''; }
   const focusSel = selectorFor(document.activeElement);
   cleanup(); applySettings();
   const onLight = S.screen === 'app';
@@ -484,7 +595,9 @@ function tickOnce() { // 1s interval 与 visibilitychange 回前台共用；过�
     if (remain <= 0) { stopTimer(); S.timerSec = 0; refreshIsland(); announce('timer:done', '计时器时间到'); render(); toast('计时器时间到'); return; }
     S.timerSec = remain; const e = $('[data-testid=island-timer]'); if (e) e.textContent = fmtDur(remain);
   }
-  if (S.islandMode === 'call' && callStartedAt) { S.callSec = Math.max(0, Math.floor((Date.now() - callStartedAt) / 1000)); const isl = $('[data-island]'); if (isl && S.overlay !== 'island') isl.innerHTML = islandLabel(); }
+  if (callMeta && callStartedAt) { S.callSec = Math.max(0, Math.floor((Date.now() - callStartedAt) / 1000));
+    const isl = $('[data-island]'); if (isl && S.islandMode === 'call' && S.overlay !== 'island') isl.innerHTML = islandLabel();
+    const ct = $('[data-call-time]'); if (ct) ct.textContent = fmtDur(S.callSec); } // 按选择器重查，不持旧节点
 }
 function startLoops() {
   every(1000, tickOnce);
@@ -533,6 +646,7 @@ function refreshIsland() { // 只读状态重算：录制 > 计时器 > 音乐(�
   if (S.cc.rec) S.islandMode = 'record';
   else if (S.cc.timer) S.islandMode = 'timer';
   else if (S.music.playing) { if (S.islandMode !== 'nav' && S.islandMode !== 'call') S.islandMode = 'music'; }
+  else if (callMeta) S.islandMode = 'call'; // 录制/计时结束让位回通话，而非硬 idle
   else if (S.islandMode === 'record' || S.islandMode === 'timer' || S.islandMode === 'music') S.islandMode = 'idle';
 }
 function requestIslandMode(mode: typeof S.islandMode) { // 滑切与模式按钮统一入口：离开副作用模式先清理，显示仍过优先级 record>timer
@@ -540,11 +654,11 @@ function requestIslandMode(mode: typeof S.islandMode) { // 滑切与模式按钮
   if (prev !== mode) {
     if (prev === 'record' && S.cc.rec) { S.cc.rec = false; recStartedAt = 0; announce('record:stopped', '录制已停止'); }
     if (prev === 'timer' && S.cc.timer) stopTimer();
-    if (prev === 'call') { callStartedAt = 0; S.callSec = 0; announce('call:ended', '通话已结束'); }
+    if (prev === 'call') endCallCore(); // 滑切/按钮离开通话=挂断并记录（幂等）
   }
   if (mode === 'timer' && !S.cc.timer) startTimer(300);
   if (mode === 'record' && !S.cc.rec) { S.cc.rec = true; recStartedAt = Date.now(); }
-  if (mode === 'call' && prev !== 'call') { callStartedAt = Date.now(); S.callSec = 0; }
+  if (mode === 'call' && prev !== 'call') { callStartedAt = Date.now(); S.callSec = 0; if (!callMeta) callMeta = { number: '模拟通话' }; }
   S.islandMode = mode;
   if (S.cc.rec) S.islandMode = 'record'; else if (S.cc.timer) S.islandMode = 'timer'; // 优先级覆盖手动请求，announce 只播实际显示（render 内）
   render();
@@ -645,6 +759,7 @@ function bind() {
   $$('[data-island-mode]', root).forEach(b => b.addEventListener('click', () => requestIslandMode(b.dataset.islandMode as typeof S.islandMode)));
   $('[data-open-island]', root)?.addEventListener('click', () => setOverlay('island'));
   $('[data-timer-reset]', root)?.addEventListener('click', () => { startTimer(300); render(); });
+  $$('[data-end-call]', root).forEach(b => b.addEventListener('click', () => { if (endCallCore()) { S.overlay = ''; render(); toast('通话已结束'); } }));
   // control center
   const CC_NAMES: Record<string, string> = { flight: '飞行模式', wifi: 'Wi-Fi', bt: '蓝牙', focus: '专注模式', torch: '手电筒', timer: '计时器', rec: '屏幕录制' };
   $$('[data-cc]', root).forEach(b => b.addEventListener('click', () => {
@@ -786,7 +901,9 @@ function closeResetDialog() {
   (resetTriggerSel ? $(resetTriggerSel) : null)?.focus(); // 触发按钮重建后按选择器重查
 }
 function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏，逐项列清单必然漏
-  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute'].forEach(k => store.remove('phone18:' + k));
+  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls'].forEach(k => store.remove('phone18:' + k));
+  pendingReplies.forEach(h => clearTimeout(h)); pendingReplies.clear(); // reset 后旧回复不复活
+  S.threads = defaultThreads(); S.calls = []; msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
   Object.assign(settings, { theme: 'light', speed: 1, reduced: systemReduced(), reducedManual: false, sound: true });
   S.notifs = defaultNotifs(); S.notes = defaultNotes();
   S.gallery = { count: 12, favs: [1, 4], shots: 0, deleted: [], meta: {} }; galView = -1; galZoom = 1; galSel.clear(); galSelect = false;
@@ -1083,7 +1200,61 @@ function bindApps(root: HTMLElement) {
     (e.currentTarget as HTMLElement).classList.add('pop'); blip(settings.sound, 760);
   });
   $('[data-start-timer]', root)?.addEventListener('click', () => { startTimer(300); refreshIsland(); render(); toast('计时器已开始，灵动岛显示倒计时'); });
-  $('[data-start-call]', root)?.addEventListener('click', () => { requestIslandMode('call'); toast('模拟通话中（不拨打真实电话）'); });
+  // messages
+  $$('[data-msg-thread]', root).forEach(b => b.addEventListener('click', () => {
+    const t = S.threads.find(x => x.id === b.dataset.msgThread); if (!t) return;
+    msgThread = t.id; msgDraft = ''; t.unread = 0; msgNearBottom = true; pendingMsgFocus = true; render();
+  }));
+  $$('[data-msg-del]', root).forEach(b => b.addEventListener('click', () => {
+    const idx = S.threads.findIndex(t => t.id === b.dataset.msgDel); if (idx < 0) return;
+    const anchorId = idx > 0 ? S.threads[idx - 1]!.id : null;
+    const [gone] = S.threads.splice(idx, 1);
+    const ph = pendingReplies.get(gone!.id); if (ph) { clearTimeout(ph); pendingReplies.delete(gone!.id); } // 删会话取消待回复，撤销后不补幽灵回复
+    render();
+    const rows = $$('[data-msg-thread]', root); (rows[Math.min(idx, rows.length - 1)] ?? $('[data-testid="msg-summary"]', root))?.focus?.();
+    let undone = false;
+    toast(`已删除与${gone!.name}的会话`, { label: '撤销', fn: () => {
+      if (undone || S.threads.some(t => t.id === gone!.id)) return; undone = true;
+      const at = anchorId ? S.threads.findIndex(t => t.id === anchorId) : -1;
+      if (at >= 0) S.threads.splice(at + 1, 0, gone!); else S.threads.unshift(gone!);
+      render(); $(`[data-msg-thread="${gone!.id}"]`)?.focus();
+    } });
+  }));
+  $('[data-msg-back]', root)?.addEventListener('click', () => { const backId = msgThread; msgThread = ''; render(); $(`[data-msg-thread="${backId}"]`)?.focus(); });
+  const msgInput = $<HTMLInputElement>('[data-msg-input]', root);
+  const msgLog = $('[data-msg-log]', root);
+  if (msgLog) {
+    if (msgNearBottom) msgLog.scrollTop = msgLog.scrollHeight; // 仅底部附近/刚打开/刚发送才滚底，不打断上翻
+    msgLog.addEventListener('scroll', () => { msgNearBottom = msgLog.scrollHeight - msgLog.scrollTop - msgLog.clientHeight < 80; });
+    later(60, () => msgLog.setAttribute('aria-live', 'polite')); // 初始历史不播，之后只播增量
+  }
+  if (pendingMsgFocus && msgInput) { pendingMsgFocus = false; msgInput.focus(); }
+  msgInput?.addEventListener('input', () => { msgDraft = msgInput.value;
+    const btn = $<HTMLButtonElement>('[data-msg-send]', root); if (btn) btn.disabled = !msgDraft.trim(); });
+  const sendMsg = () => {
+    const t = S.threads.find(x => x.id === msgThread); const text = msgDraft.trim().slice(0, 500);
+    if (!t || !text) return;
+    t.msgs = [...t.msgs, { id: uid(), from: 'me' as const, text, at: Date.now() }].slice(-200);
+    msgDraft = ''; msgNearBottom = true; pendingMsgFocus = true; render(); scheduleReply(t.id);
+  };
+  $('[data-msg-send]', root)?.addEventListener('click', sendMsg);
+  msgInput?.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); sendMsg(); } });
+  // phone
+  const dialRender = () => render();
+  $$('[data-dial]', root).forEach(b => b.addEventListener('click', () => {
+    if (dialNumber.length >= 20) { toast('号码已达 20 位上限'); return; }
+    dialNumber += b.dataset.dial!; blip(settings.sound, 640); dialRender();
+    $(`[data-dial="${b.dataset.dial}"]`)?.focus();
+  }));
+  $('[data-dial-back]', root)?.addEventListener('click', () => { dialNumber = dialNumber.slice(0, -1); render(); $('[data-dial-back]')?.focus(); });
+  $('[data-dial-call]', root)?.addEventListener('click', () => { if (dialNumber) startCall(dialNumber); });
+  $$('[data-call-fill]', root).forEach(b => b.addEventListener('click', () => { dialNumber = b.dataset.callFill!; render(); $('[data-testid="dial-call"]')?.focus(); toast('已填回号码，点拨打呼叫'); }));
+  $('[data-calls-clear]', root)?.addEventListener('click', () => {
+    const gone = S.calls; if (!gone.length) return; S.calls = []; render(); $('[data-dial="1"]')?.focus();
+    let undone = false;
+    toast('最近通话已清空', { label: '撤销', fn: () => { if (undone) return; undone = true;
+      S.calls = [...S.calls, ...gone.filter(g => !S.calls.some(c => c.id === g.id))].slice(0, 30); render(); } }); // 不吞清空后新通话
+  });
 }
 
 export function init() {
@@ -1115,6 +1286,8 @@ export function init() {
   addEventListener('keydown', e => { // 单一分发：重置弹窗 > 浮层 > 相册查看器 > 主屏
     if (resetOpen) { if (e.key === 'Escape') closeResetDialog(); return; }
     if (S.overlay) { if (e.key === 'Escape') setOverlay(''); return; }
+    if (e.key === 'Escape' && S.screen === 'app' && S.app === 'messages' && msgThread) { // 输入框聚焦也回列表，草稿保留
+      const backId = msgThread; msgThread = ''; render(); $(`[data-msg-thread="${backId}"]`)?.focus(); return; }
     const ae = document.activeElement as HTMLElement | null;
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
     if (S.screen === 'home') {
@@ -1128,6 +1301,13 @@ export function init() {
       const map: Record<string, string> = { '*': '×', '/': '÷', Enter: '=', '=': '=', Backspace: '⌫', Escape: 'C', '%': '%' };
       const k = /^[0-9.+\-]$/.test(e.key) ? e.key : map[e.key];
       if (k) { e.preventDefault(); calcPress(k); }
+      return;
+    }
+    if (S.screen === 'app' && S.app === 'phone' && !callMeta) {
+      if (ae && ae.tagName === 'BUTTON' && (e.key === 'Enter' || e.key === ' ')) return;
+      if (/^[0-9*#+]$/.test(e.key)) { e.preventDefault(); if (dialNumber.length < 20) { dialNumber += e.key; render(); } }
+      else if (e.key === 'Backspace') { e.preventDefault(); dialNumber = dialNumber.slice(0, -1); render(); }
+      else if (e.key === 'Enter' && dialNumber) { e.preventDefault(); startCall(dialNumber); }
       return;
     }
     if (S.screen === 'app' && S.app === 'gallery' && galView >= 0) {

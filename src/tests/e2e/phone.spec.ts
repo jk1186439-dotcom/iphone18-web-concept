@@ -747,3 +747,81 @@ test('round8 reduced-motion follows system until manual override', async ({ page
   await page.reload();
   await expect(page.locator('html')).toHaveClass(/reduced/); // manual 持久化
 });
+
+test('round9 messages: unread badge, send+reply, esc, delete undo, dirty healing', async ({ page }) => {
+  await unlock(page);
+  await expect(page.getByTestId('msg-badge')).toHaveText('1'); // 角标=信息未读，非通知总数(3)
+  await page.getByTestId('dock-messages').click();
+  await expect(page.getByTestId('msg-summary')).toContainText('1 条未读');
+  await page.locator('[data-msg-thread="t-xiaolin"]').click();
+  await expect(page.getByTestId('msg-thread-view')).toBeVisible();
+  await expect(page.locator('[data-msg-log]')).toHaveAttribute('aria-live', 'polite'); // 初始 off 后置 polite
+  const input = page.locator('[data-msg-input]');
+  await expect(page.getByTestId('msg-send')).toBeDisabled();
+  await input.fill('  你好 <b>x</b>  ');
+  await input.press('Enter');
+  await expect(page.locator('.bubble.me').last()).toContainText('你好 <b>x</b>'); // 转义为文本
+  await expect(page.locator('.bubble b')).toHaveCount(0);
+  await expect(input).toBeFocused();
+  await expect(page.locator('.bubble.them').last()).toContainText('收到', { timeout: 4000 }); // 模拟回复，正看不计未读
+  await page.keyboard.press('Escape'); // 输入框聚焦也回列表
+  await expect(page.getByTestId('app-messages')).toBeVisible();
+  await expect(page.getByTestId('msg-summary')).toContainText('没有未读');
+  // 在别的会话时回复到达 -> 未读+1
+  await page.locator('[data-msg-thread="t-azhe"]').click();
+  await page.locator('[data-msg-input]').fill('在吗');
+  await page.getByTestId('msg-send').click();
+  await page.locator('[data-msg-back]').click(); // 回复到达前离开
+  await expect(page.getByTestId('unread-t-azhe')).toHaveText('1', { timeout: 4000 });
+  // 删会话 + 撤销保序
+  await page.locator('[data-msg-del="t-design"]').click();
+  await expect(page.locator('[data-msg-thread="t-design"]')).toHaveCount(0);
+  await page.locator('.toast button').click();
+  await expect(page.locator('[data-msg-thread="t-design"]')).toBeVisible();
+  // 脏数据自愈：重复 id/负未读/脏消息过滤，合法保留
+  await page.evaluate(() => localStorage.setItem('phone18:messages', JSON.stringify([
+    { id: 'a', name: '甲', hue: 10, unread: -5, msgs: [{ id: 'x', from: 'them', text: 'hi', at: 1 }, { id: 'x', from: 'me', text: 'dup', at: 2 }, { bad: 1 }] },
+    { id: 'a', name: '重复', unread: 9, msgs: [] }, { name: '无id', msgs: [] }, 'junk',
+  ])));
+  await page.reload();
+  await expect(page.getByTestId('app-messages')).toBeVisible();
+  await expect(page.locator('[data-msg-thread]')).toHaveCount(1);
+  await expect(page.getByTestId('msg-summary')).toContainText('没有未读');
+});
+
+test('round9 phone: keypad/keyboard, call island+duration, end+recent, flight refuse', async ({ page }) => {
+  await unlock(page);
+  await page.getByTestId('dock-phone').click();
+  await expect(page.getByTestId('app-phone')).toBeVisible();
+  await expect(page.getByTestId('dial-call')).toBeDisabled(); // 空号禁用
+  await page.locator('[data-dial="1"]').click();
+  await page.locator('[data-dial="3"]').click();
+  await page.keyboard.press('9'); // 键盘分发
+  await expect(page.locator('[data-dial-num]')).toContainText('139');
+  await page.locator('[data-dial-back]').click();
+  await expect(page.locator('[data-dial-num]')).toContainText('13');
+  await page.getByTestId('dial-call').click();
+  await expect(page.getByTestId('call-number')).toHaveText('13');
+  await expect(page.getByTestId('island')).toContainText('通话');
+  await expect(page.getByTestId('call-time')).toHaveText('0:01', { timeout: 4000 }); // tick 节点更新
+  await page.getByTestId('end-call').click();
+  await expect(page.locator('[data-call-fill="13"]')).toBeVisible(); // 最近通话记录
+  await expect(page.getByTestId('island')).not.toContainText('通话');
+  // 点最近通话填回 + 清空撤销
+  await page.locator('[data-call-fill="13"]').click();
+  await expect(page.locator('[data-dial-num]')).toContainText('13');
+  await page.locator('[data-calls-clear]').click();
+  await expect(page.locator('[data-call-fill]')).toHaveCount(0);
+  await page.locator('.toast button').click();
+  await expect(page.locator('[data-call-fill="13"]')).toBeVisible();
+  // 飞行模式拒新拨
+  await page.getByTestId('homebar').click();
+  await page.locator('[data-zone="control"]').click();
+  await page.getByTestId('cc-flight').click();
+  await page.keyboard.press('Escape');
+  await page.getByTestId('dock-phone').click();
+  await expect(page.getByTestId('flight-hint')).toBeVisible();
+  await page.getByTestId('dial-call').click();
+  await expect(page.getByTestId('call-number')).toHaveCount(0); // 未进入通话
+  await expect(page.locator('.toast')).toContainText('飞行模式');
+});
