@@ -1077,3 +1077,123 @@ test('round12 maps: dirty healing, nav placeholder, Esc ends nav, flight offline
   await page.getByTestId('end-nav').click();
   await expect(page.getByTestId('nav-card')).toHaveCount(0);
 });
+
+test('round13 files: category/search/sort, edit-save size, rename conflict, duplicate, delete-undo, trash restore/purge', async ({ page }) => {
+  await unlock(page);
+  await page.locator('[data-home-page="1"]').click();
+  await page.getByTestId('app-files').click();
+  await expect(page.getByTestId('app-files')).toBeVisible();
+  await expect(page.getByTestId('file-count')).toContainText('共 7 个文件'); // 全部不含回收站种子
+  await expect(page.getByTestId('file-storage')).toContainText('含最近删除');
+  // 分类：文档含 PDF；收藏；最近删除
+  await page.locator('[data-file-cat="doc"]').click();
+  await expect(page.getByTestId('file-count')).toContainText('共 3 个文件');
+  await page.locator('[data-file-cat="fav"]').click();
+  await expect(page.getByTestId('file-count')).toContainText('共 2 个文件');
+  await page.locator('[data-file-cat="all"]').click();
+  // 搜索仅当前分类 + Esc 清词
+  await page.locator('[data-file-search]').fill('湖边');
+  await expect(page.getByTestId('file-count')).toContainText('找到 1 个文件');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('file-count')).toContainText('共 7 个文件');
+  await expect(page.locator('[data-file-search]')).toBeFocused();
+  // 大小排序：素材包最大置顶
+  await page.locator('[data-file-sort="size"]').click();
+  await expect(page.locator('[data-file]').first()).toContainText('素材包.zip');
+  await page.locator('[data-file-sort="recent"]').click();
+  // 星标切换
+  await page.locator('[data-file-fav="f-list"]').click();
+  await expect(page.locator('[data-file-fav="f-list"]')).toHaveAttribute('aria-pressed', 'true');
+  // 详情编辑保存：size 按 UTF-8 字节（中文 3 字节/字）
+  await page.locator('[data-file="f-list"]').click();
+  await expect(page.getByTestId('file-detail')).toBeVisible();
+  await page.locator('[data-file-content]').fill('中文测试');
+  await page.getByTestId('file-save').click();
+  await expect(page.locator('.toast')).toContainText('文件已保存');
+  await expect(page.getByTestId('file-meta')).toContainText('12 B');
+  // 重命名冲突自动 (2)（含回收站判定：旧草稿在回收站）
+  await page.locator('[data-file-name]').fill('旧草稿.txt');
+  await page.getByTestId('file-save').click();
+  await expect(page.locator('.toast')).toContainText('重名自动改名为 旧草稿 (2).txt');
+  await expect(page.locator('[data-file-name]')).toHaveValue('旧草稿 (2).txt');
+  // 非法文件名拒绝
+  await page.locator('[data-file-name]').fill('a/b.txt');
+  await page.getByTestId('file-save').click();
+  await expect(page.locator('.toast')).toContainText('文件名不合法');
+  await page.locator('[data-file-name]').fill('旧草稿 (2).txt');
+  // 复制一份进副本详情
+  await page.getByTestId('file-dup').click();
+  await expect(page.locator('.toast')).toContainText('已复制为 旧草稿 (2) (2).txt');
+  await page.locator('[data-file-back]').click();
+  await expect(page.getByTestId('file-count')).toContainText('共 8 个文件');
+  // 新建文本文件直进详情、焦点落正文
+  await page.getByTestId('file-new').click();
+  await expect(page.getByTestId('file-detail')).toBeVisible();
+  await expect(page.locator('[data-file-name]')).toHaveValue('未命名.txt');
+  await expect(page.locator('[data-file-content]')).toBeFocused();
+  await page.locator('[data-file-content]').fill('新内容');
+  await page.keyboard.press('Escape'); // 编辑草稿放弃，仍在详情
+  await expect(page.locator('.toast')).toContainText('未保存修改已丢弃');
+  await expect(page.locator('[data-file-content]')).toHaveValue('');
+  await page.keyboard.press('Escape'); // 详情回列表
+  await expect(page.getByTestId('app-files')).toBeVisible();
+  // 删除进回收站 + 撤销恢复
+  await page.locator('[data-file-del="f-song"]').click();
+  await expect(page.locator('.toast')).toContainText('已移到最近删除');
+  await expect(page.getByTestId('file-count')).toContainText('共 8 个文件');
+  await page.locator('.toast button').click({ force: true });
+  await expect(page.getByTestId('file-count')).toContainText('共 9 个文件');
+  // 回收站恢复种子旧草稿、彻底删除+撤销
+  await page.locator('[data-file-cat="trash"]').click();
+  await expect(page.getByTestId('file-count')).toContainText('共 1 个文件');
+  await page.locator('[data-file-purge="f-old"]').click();
+  await expect(page.getByTestId('file-empty')).toBeVisible();
+  await page.locator('.toast button').click({ force: true });
+  await expect(page.getByTestId('file-count')).toContainText('共 1 个文件');
+  await page.locator('[data-file-restore="f-old"]').click();
+  await expect(page.locator('.toast')).toContainText('已恢复');
+  await expect(page.getByTestId('file-empty')).toBeVisible();
+  // 持久化：刷新后仍在文件页、计数一致
+  await page.reload();
+  await expect(page.getByTestId('app-files')).toBeVisible();
+  await page.locator('[data-file-cat="all"]').click();
+  await expect(page.getByTestId('file-count')).toContainText('共 10 个文件');
+});
+
+test('round13 files: dirty healing, quota reject, empty-trash undo', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('phone18:files', JSON.stringify([
+    { id: 'x1', name: '笔记.txt', kind: 'doc', size: 99999, updatedAt: 1000, fav: 'yes', trashed: false, content: '中文' },
+    { id: 'x1', name: '重复id.txt', kind: 'doc', content: 'dup' },
+    { id: 'x2', name: '笔记.txt', kind: 'img', size: -5, updatedAt: 'junk', fav: true, trashed: false },
+    { id: 'x3', name: '坏类型.exe', kind: 'exe', size: 10 },
+    { id: 'x4', name: '', kind: 'doc', content: 'noname' },
+    { id: 'x5', name: '大文件.zip', kind: 'zip', size: 300 * 1024 * 1024, updatedAt: 2000, trashed: true, trashedAt: 3000 },
+    'junk',
+  ])));
+  await page.reload(); await unlock(page);
+  await page.locator('[data-home-page="1"]').click();
+  await page.getByTestId('app-files').click();
+  await expect(page.getByTestId('file-count')).toContainText('共 2 个文件'); // 脏条目过滤、重复 id 保首
+  await expect(page.locator('[data-file="x1"]')).toContainText('6 B'); // doc size 按 content 重算，不信脏 size
+  await expect(page.locator('[data-file="x2"]')).toContainText('笔记 (2).txt'); // 重名载入消歧
+  await expect(page.getByTestId('file-storage')).toContainText('256 MB'); // 存储含回收站、进度 clamp
+  // 配额满：新建拒绝不静默
+  await page.getByTestId('file-new').click();
+  await expect(page.locator('.toast')).toContainText('存储空间不足');
+  await expect(page.getByTestId('file-detail')).toHaveCount(0);
+  // 清空回收站释放 + 撤销整批恢复
+  await page.locator('[data-file-cat="trash"]').click();
+  await expect(page.getByTestId('file-count')).toContainText('共 1 个文件');
+  await page.getByTestId('file-empty-trash').click();
+  await expect(page.locator('.toast')).toContainText('最近删除已清空');
+  await expect(page.getByTestId('file-empty')).toBeVisible();
+  await page.locator('.toast button').click({ force: true });
+  await expect(page.getByTestId('file-count')).toContainText('共 1 个文件');
+  await page.getByTestId('file-empty-trash').click();
+  await expect(page.getByTestId('file-empty')).toBeVisible();
+  // 自愈写回
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('phone18:files') || '[]'));
+  expect(stored.map((f: { id: string }) => f.id)).toEqual(['x1', 'x2']);
+  expect(stored[0].size).toBe(6);
+  expect(stored[0].fav).toBe(false); // 非严格布尔回 false
+});

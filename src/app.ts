@@ -13,6 +13,7 @@ import { trapFocus } from './lib/a11y';
 import { localISO, isValidISODate, formatTemp, dayLabel } from './lib/datetime';
 import { normalizeBrowserUrl, browserTitle } from './lib/browser';
 import { PLACES, placeById, routePlan, fmtDistance, navProgress, MODE_NAMES as TRAVEL_NAMES, type TravelMode, type RoutePlan } from './lib/maps';
+import { FILE_KINDS, FILE_QUOTA, KIND_META, fmtSize, utf8Bytes, validFileName, uniqueName, visibleFiles, storageUsed, trashUsed, type FileItem, type FileCat, type FileSort } from './lib/files';
 
 type Theme = 'light' | 'dark' | 'glass' | 'oled';
 interface Settings { theme: Theme; speed: number; reduced: boolean; reducedManual: boolean; sound: boolean }
@@ -55,6 +56,18 @@ const defaultMails = (): Mail[] => { const now = Date.now(); return [
   { id: 'mail3', from: '概念商店', subject: '你的模拟订单已确认', body: '这是本地模拟订单确认，不产生真实交易。', at: now - 86400000, read: true, starred: false, folder: 'inbox' },
   { id: 'mail4', from: '旧版本通知', subject: '已归档的更新说明', body: '这封邮件已归档，可在已归档页签查看或取消归档。', at: now - 172800000, read: true, starred: false, folder: 'archived' },
 ]; };
+const defaultFiles = (): FileItem[] => { const now = Date.now(); const doc = (id: string, name: string, content: string, ago: number, extra: Partial<FileItem> = {}): FileItem =>
+  ({ id, name, kind: 'doc', size: utf8Bytes(content), updatedAt: now - ago, fav: false, trashed: false, trashedAt: 0, content, ...extra });
+  return [
+    doc('f-note', '概念设计笔记.txt', '灵动岛要成为正在发生的事：活动可滑动切换，状态不打扰。\n\n本地模拟文件，不读取真实文件系统。', 3600000),
+    doc('f-list', '周末清单.txt', '去湖边拍照；整理素材；给概念机录一段演示。', 7200000),
+    { id: 'f-photo', name: '湖边照片.jpg', kind: 'img', size: 2516582, updatedAt: now - 10800000, fav: true, trashed: false, trashedAt: 0, content: '' },
+    { id: 'f-shot', name: '主屏截图.png', kind: 'img', size: 1258291, updatedAt: now - 86400000, fav: false, trashed: false, trashedAt: 0, content: '' },
+    { id: 'f-song', name: '晚风电台.mp3', kind: 'audio', size: 7340032, updatedAt: now - 172800000, fav: false, trashed: false, trashedAt: 0, content: '' },
+    { id: 'f-pdf', name: '设计评审.pdf', kind: 'pdf', size: 1048576, updatedAt: now - 259200000, fav: true, trashed: false, trashedAt: 0, content: '' },
+    { id: 'f-zip', name: '素材包.zip', kind: 'zip', size: 15728640, updatedAt: now - 345600000, fav: false, trashed: false, trashedAt: 0, content: '' },
+    doc('f-old', '旧草稿.txt', '这一版方案已放弃。', 432000000, { trashed: true, trashedAt: now - 86400000 }),
+  ]; };
 const S = {
   screen: 'lock', app: '', unlocked: false, overlay: '' as '' | 'control' | 'notifs' | 'switcher' | 'island' | 'search',
   homePage: 0, jiggle: false, islandMode: 'idle' as 'idle' | 'music' | 'timer' | 'record' | 'nav' | 'call',
@@ -71,6 +84,7 @@ const S = {
   alarms: loadJSON<unknown>(store, 'phone18:alarms', [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]) as Alarm[],
   mails: loadJSON<unknown>(store, 'phone18:mail', defaultMails()) as Mail[],
   maps: loadJSON<unknown>(store, 'phone18:maps', { favs: [], recents: [] }) as { favs: string[]; recents: string[] },
+  files: loadJSON<unknown>(store, 'phone18:files', defaultFiles()) as FileItem[],
   timerSec: 300, callSec: 0,
 };
 const TRACKS = [
@@ -142,6 +156,16 @@ if (!S.cc.flight) S.mails.forEach(m => { if (m.folder === 'outbox') m.folder = '
 { const ids = new Set(PLACES.map(x => x.id)); const clean = (v: unknown, cap: number) => Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string' && ids.has(x)))].slice(0, cap) : [];
   const raw = (S.maps && typeof S.maps === 'object' && !Array.isArray(S.maps)) ? S.maps as Record<string, unknown> : {};
   S.maps = { favs: clean(raw.favs, 6), recents: clean(raw.recents, 6) }; }
+// 文件校验：逐条过滤（脏条目不整表回种子）、kind 白名单、name 合法化+截断后 uniqueName 消歧、doc size 按 content UTF-8 字节重算、布尔严格、≤100
+S.files = Array.isArray(S.files) ? S.files.filter(f => f && typeof f.id === 'string' && f.id && !f.id.includes('\0') && typeof f.name === 'string' && validFileName(f.name.slice(0, 60)) && FILE_KINDS.includes(f.kind))
+  .filter((f, i, a) => a.findIndex(x => x.id === f.id) === i).slice(0, 100)
+  .map(f => { const content = f.kind === 'doc' && typeof f.content === 'string' ? f.content.slice(0, 20000) : '';
+    return { id: f.id, name: validFileName(f.name.slice(0, 60))!, kind: f.kind,
+      size: f.kind === 'doc' ? utf8Bytes(content) : (Number.isFinite(f.size) && f.size > 0 ? Math.min(Math.floor(f.size), FILE_QUOTA) : 0),
+      updatedAt: Number.isFinite(f.updatedAt) && f.updatedAt >= 0 ? f.updatedAt : 0,
+      fav: f.fav === true, trashed: f.trashed === true,
+      trashedAt: f.trashed === true && Number.isFinite(f.trashedAt) && f.trashedAt >= 0 ? f.trashedAt : 0, content }; }) : defaultFiles();
+{ const seen: FileItem[] = []; S.files.forEach(f => { f.name = uniqueName(f.name, seen, f.id); seen.push(f); }); } // 截断/脏数据造成的重名载入消歧自愈
 const mailUnread = () => S.mails.filter(m => m.folder === 'inbox' && !m.read).length; // 未读单一真源：仅收件箱未读，归档/星标未读不进角标
 const unreadTotal = () => S.threads.reduce((n, t) => n + t.unread, 0); // 未读单一真源：会话 unread，不与通知中心互串
 function noteWhen(n: Note): string {
@@ -214,9 +238,9 @@ function persist() {
   saveJSON(store, 'phone18:control-center', S.cc); saveJSON(store, 'phone18:gallery', S.gallery);
   saveJSON(store, 'phone18:notes', S.notes); saveJSON(store, 'phone18:calendar', S.events);
   saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:recent', S.recent); saveJSON(store, 'phone18:weather', S.weather);
-  saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls); saveJSON(store, 'phone18:alarms', S.alarms); saveJSON(store, 'phone18:mail', S.mails); saveJSON(store, 'phone18:maps', S.maps);
+  saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls); saveJSON(store, 'phone18:alarms', S.alarms); saveJSON(store, 'phone18:mail', S.mails); saveJSON(store, 'phone18:maps', S.maps); saveJSON(store, 'phone18:files', S.files);
   saveJSON(store, 'phone18:lastRoute', location.hash);
-  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta), maps: S.maps, nav: navState ? navState.plan.placeId : '' };
+  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta), maps: S.maps, nav: navState ? navState.plan.placeId : '', files: S.files.map(f => f.id), filesTrash: S.files.filter(f => f.trashed).length };
 }
 function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
@@ -452,6 +476,27 @@ function flushOutbox(): number { // 单一 reconcile 出口、幂等：飞行关
   S.mails.forEach(m => { if (m.folder === 'outbox') { m.folder = 'sent'; n++; } });
   if (n) announce('mail:flushed:' + Date.now(), `${n} 封排队邮件已发送`);
   return n; }
+// 文件内存态（不持久化）：分类/搜索/排序/详情 id 可保留、编辑草稿离开丢弃
+let fileCat = 'all' as FileCat; let fileQuery = ''; let fileSort = 'recent' as FileSort;
+let fileOpen = ''; let fileDraft: { name: string; content: string } | null = null;
+let lastFileCreateAt = 0; let pendingFileFocus = false;
+const FILE_CATS: [FileCat, string][] = [['all', '全部'], ['doc', '文档'], ['img', '图片'], ['audio', '音频'], ['fav', '收藏'], ['trash', '最近删除']];
+const fileWhen = (at: number) => at ? msgWhen(at) : '未知时间';
+const curFiles = () => visibleFiles(S.files, fileCat, fileQuery, fileSort);
+const fileDirty = () => { const f = S.files.find(x => x.id === fileOpen); return Boolean(f && fileDraft && (fileDraft.name !== f.name || fileDraft.content !== f.content)); };
+function fileMetaHTML(): string { const n = curFiles().length;
+  return `<p class="muted" aria-live="polite" data-testid="file-count" style="margin:8px 2px 0">${fileQuery.trim() ? `找到 ${n} 个文件` : `共 ${n} 个文件`}${fileQuery.trim() && !n ? ' <button data-file-clear-search>清除搜索</button>' : ''}</p>`; }
+function fileListHTML(): string { const list = curFiles();
+  if (!list.length) return `<div class="empty" data-testid="file-empty">${fileQuery.trim() ? '没有匹配的文件' : fileCat === 'trash' ? '最近删除是空的' : fileCat === 'fav' ? '还没有收藏文件，点文件旁的星标收藏' : '此分类暂无文件'}</div>`;
+  return list.map(f => { const meta = KIND_META[f.kind];
+    return `<div class="thread-row"><button class="thread-main" data-file="${f.id}" aria-label="${esc(f.name)}，${meta.label}，${fmtSize(f.size)}，${f.trashed ? '删除于' : '修改于'} ${esc(fileWhen(f.trashed ? f.trashedAt : f.updatedAt))}${f.fav ? '，已收藏' : ''}">
+    <span style="font-size:24px" aria-hidden="true">${meta.icon}</span>
+    <span style="flex:1;min-width:0"><b>${esc(f.name)}</b>
+    <span class="thread-preview">${meta.label} · ${fmtSize(f.size)} · ${esc(fileWhen(f.trashed ? f.trashedAt : f.updatedAt))}</span></span></button>
+    ${f.trashed
+      ? `<button class="iconbtn" data-file-restore="${f.id}" aria-label="恢复 ${esc(f.name)}">↩</button><button class="iconbtn" data-file-purge="${f.id}" aria-label="彻底删除 ${esc(f.name)}">✕</button>`
+      : `<button class="iconbtn" data-file-fav="${f.id}" aria-pressed="${f.fav}" aria-label="${f.fav ? '取消收藏' : '收藏'} ${esc(f.name)}">${f.fav ? '★' : '☆'}</button><button class="iconbtn" data-file-del="${f.id}" aria-label="删除 ${esc(f.name)}（移到最近删除）">✕</button>`}
+    </div>`; }).join(''); }
 function appHTML(id: string): string {
   switch (id) {
     case 'camera': { const vis = galVisible(); const latest = vis[vis.length - 1];
@@ -699,6 +744,43 @@ function appHTML(id: string): string {
         <div data-testid="map-steps">${plan.steps.map((st, i) => `<div class="listrow" data-nav-step-item="${i}"><span>${i + 1}. ${esc(st.text)}</span><span class="muted" style="margin-left:auto">${fmtDistance(st.dist)}</span></div>`).join('')}</div>
         ${nav && nav.plan.placeId === sel.id ? '<p class="muted">正在导航到此地，进度见上方与灵动岛。</p>' : `<button class="primary" data-map-start="${sel.id}" data-testid="map-start" style="margin-top:10px">${nav ? '切换导航到此地' : '开始导航'}（模拟）</button>`}
       </div></div></div>`; }
+    case 'files': {
+      const cur = S.files.find(f => f.id === fileOpen);
+      if (cur) { if (!fileDraft) fileDraft = { name: cur.name, content: cur.content };
+        const meta = KIND_META[cur.kind];
+        return `<div class="appview" data-testid="file-detail">
+        <div class="apphead"><button class="iconbtn" data-file-back aria-label="返回文件列表">‹</button><h1>文件</h1>
+        ${cur.trashed ? '' : `<button class="iconbtn" data-file-fav="${cur.id}" aria-pressed="${cur.fav}" aria-label="${cur.fav ? '取消收藏' : '收藏'}">${cur.fav ? '★' : '☆'}</button>`}</div>
+        <div class="scroll" style="padding:0 18px">
+        <div style="text-align:center;font-size:54px" aria-hidden="true">${meta.icon}</div>
+        <p class="muted" style="text-align:center" data-testid="file-meta">${meta.label} · ${fmtSize(cur.size)} · 修改于 ${esc(fileWhen(cur.updatedAt))}${cur.trashed ? ` · 删除于 ${esc(fileWhen(cur.trashedAt))}` : ''}</p>
+        ${cur.trashed ? `<h2 style="text-align:center;margin:8px 0">${esc(cur.name)}</h2>
+        <p class="muted" style="text-align:center">此文件在最近删除中，仍占用存储空间；彻底删除后释放。</p>
+        <div class="seg" style="justify-content:center"><button class="primary" data-file-restore="${cur.id}" data-testid="file-restore">恢复</button>
+        <button data-file-purge="${cur.id}" data-testid="file-purge">彻底删除</button></div>`
+        : `<input class="field" data-file-name maxlength="60" value="${esc(fileDraft.name)}" aria-label="文件名" style="font-weight:700;margin-bottom:10px">
+        ${cur.kind === 'doc' ? `<textarea class="field" data-file-content maxlength="20000" aria-label="文件内容" placeholder="写点什么…">${esc(fileDraft.content)}</textarea>`
+          : `<p class="muted" style="text-align:center">本地模拟${meta.label}，无真实文件内容可预览。</p>`}
+        <div class="seg" style="flex-wrap:wrap;margin-top:14px">
+        <button class="primary" data-file-save data-testid="file-save">保存修改</button>
+        <button data-file-dup data-testid="file-dup">复制一份</button>
+        <button data-file-del="${cur.id}" data-testid="file-del">删除</button></div>
+        <p class="muted">重命名/编辑保存不可撤销；删除可撤销。未保存修改离开将丢弃。本地模拟，不读取真实文件。</p>`}
+        </div></div>`; }
+      const used = storageUsed(S.files); const trash = trashUsed(S.files);
+      const pct = Math.min(100, Math.max(0, used / FILE_QUOTA * 100));
+      return `<div class="appview" data-testid="app-files">${appHead('文件', `<button class="iconbtn" data-file-new data-testid="file-new" aria-label="新建文本文件">＋</button>`)}
+        <p class="muted" style="padding:0 18px" data-testid="file-summary">本地模拟文件，不读取真实文件系统</p>
+        <div class="card" style="margin-top:0"><b>存储</b> <span class="muted" data-testid="file-storage">已用 ${fmtSize(used)} / ${fmtSize(FILE_QUOTA)}（含最近删除 ${fmtSize(trash)}）</span>
+        <div class="loadbar" style="margin:10px 0 2px" role="progressbar" aria-label="存储已用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><i style="width:${pct}%"></i></div></div>
+        <div class="seg" style="padding:0 16px" role="group" aria-label="文件分类">${FILE_CATS.map(([k, l]) =>
+          `<button data-file-cat="${k}" aria-pressed="${fileCat === k}">${l}</button>`).join('')}</div>
+        <div style="padding:2px 16px 6px"><input class="field" type="search" data-file-search value="${esc(fileQuery)}" placeholder="搜索当前分类…" aria-label="搜索文件">
+        <div data-file-meta>${fileMetaHTML()}</div></div>
+        <div class="seg" style="padding:0 16px 8px" role="group" aria-label="排序方式">${([['recent', '最近修改'], ['name', '名称'], ['size', '大小']] as [FileSort, string][]).map(([k, l]) =>
+          `<button data-file-sort="${k}" aria-pressed="${fileSort === k}">${l}</button>`).join('')}
+        ${fileCat === 'trash' && S.files.some(f => f.trashed) ? '<button data-file-empty-trash data-testid="file-empty-trash" style="margin-left:auto">清空最近删除</button>' : ''}</div>
+        <div class="scroll" data-file-list>${fileListHTML()}</div></div>`; }
     default: { const a = appById(id); if (!a) return `<div class="appview">${appHead('应用')}<div class="empty">应用不存在</div></div>`;
       return `<div class="appview" data-testid="app-${id}">${appHead(a.name)}<div class="scroll">
       <div class="card spot" style="text-align:center;padding:30px 18px"><div style="font-size:56px">${a.icon}</div>
@@ -713,7 +795,7 @@ function selectorFor(el: Element | null): string {
   if (!el || el === document.body) return '';
   const d = (el as HTMLElement).dataset || {};
   if (d.testid) return `[data-testid="${d.testid}"]`;
-  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill','timerPreset','swAct','alarmToggle','alarmDel','mailOpen','mailStar','mailTab','mapPlace','mapCat','mapMode','mapFav','mapStart']) {
+  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill','timerPreset','swAct','alarmToggle','alarmDel','mailOpen','mailStar','mailTab','mapPlace','mapCat','mapMode','mapFav','mapStart','file','fileFav','fileCat','fileSort','fileDel','fileRestore','filePurge']) {
     if (k in d) { const attr = 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); return d[k] ? `[${attr}="${d[k]}"]` : `[${attr}]`; }
   }
   const label = el.getAttribute('aria-label');
@@ -726,6 +808,9 @@ function render() {
   if (camRec.on && !(S.screen === 'app' && S.app === 'camera' && !S.overlay)) pendingToast = stopCamRec();
   if (msgThread && !S.threads.some(t => t.id === msgThread)) { msgThread = ''; msgDraft = ''; }
   if (mailOpen && !S.mails.some(m => m.id === mailOpen)) mailOpen = '';
+  if (fileOpen && !S.files.some(f => f.id === fileOpen)) { fileOpen = ''; fileDraft = null; }
+  if (fileDraft && !(S.screen === 'app' && S.app === 'files' && !S.overlay)) { // 离开文件/开浮层：详情 id 保留，编辑草稿统一丢弃
+    if (fileDirty()) pendingToast = '文件未保存修改已丢弃'; fileDraft = null; }
   if (mailCompose && !(S.screen === 'app' && S.app === 'mail' && !S.overlay)) { // 所有离开入口统一丢弃草稿（render 兜底）
     const dirty = mailDraft.to.trim() || mailDraft.subject.trim() || mailDraft.body.trim(); const snap = { ...mailDraft };
     mailCompose = false; mailDraft = { to: '', subject: '', body: '' };
@@ -1123,9 +1208,9 @@ function closeResetDialog() {
   (resetTriggerSel ? $(resetTriggerSel) : null)?.focus(); // 触发按钮重建后按选择器重查
 }
 function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏，逐项列清单必然漏
-  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls', 'alarms', 'mail', 'maps'].forEach(k => store.remove('phone18:' + k));
+  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls', 'alarms', 'mail', 'maps', 'files'].forEach(k => store.remove('phone18:' + k));
   pendingReplies.forEach(h => clearTimeout(h)); pendingReplies.clear(); // reset 后旧回复不复活
-  S.threads = defaultThreads(); S.mails = defaultMails(); S.maps = { favs: [], recents: [] }; navState = null; mapQuery = ''; mapCat = '全部'; mapSel = 'park'; mapMode = 'walk'; mailFolder = 'inbox'; mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; mailQuery = ''; lastMailSendAt = 0; S.calls = []; S.alarms = [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]; sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] }; alarmDraft = { time: '', label: '' }; stopTimer(); msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
+  S.threads = defaultThreads(); S.mails = defaultMails(); S.maps = { favs: [], recents: [] }; S.files = defaultFiles(); fileCat = 'all'; fileQuery = ''; fileSort = 'recent'; fileOpen = ''; fileDraft = null; lastFileCreateAt = 0; pendingFileFocus = false; navState = null; mapQuery = ''; mapCat = '全部'; mapSel = 'park'; mapMode = 'walk'; mailFolder = 'inbox'; mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; mailQuery = ''; lastMailSendAt = 0; S.calls = []; S.alarms = [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]; sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] }; alarmDraft = { time: '', label: '' }; stopTimer(); msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
   Object.assign(settings, { theme: 'light', speed: 1, reduced: systemReduced(), reducedManual: false, sound: true });
   S.notifs = defaultNotifs(); S.notes = defaultNotes();
   S.gallery = { count: 12, favs: [1, 4], shots: 0, deleted: [], meta: {} }; galView = -1; galZoom = 1; galSel.clear(); galSelect = false;
@@ -1507,6 +1592,107 @@ function bindApps(root: HTMLElement) {
     const list = $('[data-map-list]'); if (list) { list.innerHTML = mapListHTML(); bindMapRows(list); }
     const meta = $('[data-map-meta]'); if (meta) { meta.innerHTML = mapMetaHTML(); bindMapMeta(meta); }
   });
+  // files（搜索局部更新；删除/彻底删除/清空带撤销，恢复按 id 去重+名字冲突消歧；重命名/编辑不可撤销）
+  const bindFileRows = (scope: ParentNode) => {
+    $$('[data-file]', scope).forEach(b => b.addEventListener('click', () => {
+      const f = S.files.find(x => x.id === b.dataset.file); if (!f) return;
+      fileOpen = f.id; fileDraft = { name: f.name, content: f.content }; render(); $('[data-file-back]')?.focus(); }));
+    $$('[data-file-fav]', scope).forEach(b => b.addEventListener('click', () => {
+      const f = S.files.find(x => x.id === b.dataset.fileFav); if (!f) return;
+      f.fav = !f.fav; render(); $(`[data-file-fav="${f.id}"]`)?.focus();
+      toast(f.fav ? `已收藏 ${f.name}` : `已取消收藏 ${f.name}`); }));
+    $$('[data-file-del]', scope).forEach(b => b.addEventListener('click', () => deleteFile(b.dataset.fileDel!)));
+    $$('[data-file-restore]', scope).forEach(b => b.addEventListener('click', () => restoreFile(b.dataset.fileRestore!)));
+    $$('[data-file-purge]', scope).forEach(b => b.addEventListener('click', () => purgeFile(b.dataset.filePurge!)));
+  };
+  const bindFileMeta = (scope: ParentNode) => $('[data-file-clear-search]', scope)?.addEventListener('click', () => {
+    fileQuery = ''; render(); $<HTMLInputElement>('[data-file-search]')?.focus(); });
+  const neighborFileSel = (id: string) => { const vis = curFiles().map(f => f.id); const pos = vis.indexOf(id);
+    const nb = vis[pos + 1] ?? vis[pos - 1] ?? ''; return nb ? `[data-file="${nb}"]` : '[data-testid="file-new"]'; };
+  function deleteFile(id: string) {
+    const f = S.files.find(x => x.id === id && !x.trashed); if (!f) return;
+    const focusSel = neighborFileSel(id);
+    f.trashed = true; f.trashedAt = Date.now(); if (fileOpen === id) { fileOpen = ''; fileDraft = null; }
+    render(); $(focusSel)?.focus();
+    let undone = false;
+    toast(`已移到最近删除：${f.name}`, { label: '撤销', fn: () => {
+      if (undone) return; undone = true;
+      const cur = S.files.find(x => x.id === id); if (!cur || !cur.trashed) return; // 已恢复/已彻底删除则不复活
+      cur.name = uniqueName(cur.name, S.files, cur.id); cur.trashed = false; cur.trashedAt = 0; render(); $(`[data-file="${id}"]`)?.focus(); } });
+  }
+  function restoreFile(id: string) {
+    const f = S.files.find(x => x.id === id && x.trashed); if (!f) return;
+    const focusSel = neighborFileSel(id);
+    f.name = uniqueName(f.name, S.files, f.id); f.trashed = false; f.trashedAt = 0;
+    if (fileOpen === id) { fileOpen = ''; fileDraft = null; }
+    render(); $(focusSel)?.focus(); toast(`已恢复：${f.name}`);
+  }
+  function purgeFile(id: string) {
+    const idx = S.files.findIndex(x => x.id === id && x.trashed); if (idx < 0) return;
+    const focusSel = neighborFileSel(id); const snap = { ...S.files[idx]! };
+    S.files.splice(idx, 1); if (fileOpen === id) { fileOpen = ''; fileDraft = null; }
+    render(); $(focusSel)?.focus();
+    let undone = false;
+    toast(`已彻底删除：${snap.name}，释放 ${fmtSize(snap.size)}`, { label: '撤销', fn: () => {
+      if (undone || S.files.some(x => x.id === snap.id)) return; undone = true;
+      snap.name = uniqueName(snap.name, S.files, snap.id);
+      S.files.splice(Math.min(idx, S.files.length), 0, snap); render(); $(`[data-file="${snap.id}"]`)?.focus(); } });
+  }
+  bindFileRows(root); bindFileMeta(root);
+  $$('[data-file-cat]', root).forEach(b => b.addEventListener('click', () => { fileCat = b.dataset.fileCat as FileCat; render(); $(`[data-file-cat="${fileCat}"]`)?.focus(); }));
+  $$('[data-file-sort]', root).forEach(b => b.addEventListener('click', () => { fileSort = b.dataset.fileSort as FileSort; render(); $(`[data-file-sort="${fileSort}"]`)?.focus(); }));
+  $<HTMLInputElement>('[data-file-search]', root)?.addEventListener('input', e => {
+    fileQuery = (e.target as HTMLInputElement).value; // 只局部更新列表/计数，不丢焦点
+    const list = $('[data-file-list]'); if (list) { list.innerHTML = fileListHTML(); bindFileRows(list); }
+    const meta = $('[data-file-meta]'); if (meta) { meta.innerHTML = fileMetaHTML(); bindFileMeta(meta); }
+  });
+  $('[data-file-new]', root)?.addEventListener('click', () => {
+    if (Date.now() - lastFileCreateAt < 800) return; // 防连点
+    if (storageUsed(S.files) >= FILE_QUOTA) { toast('存储空间不足，清空最近删除可释放空间'); return; }
+    if (S.files.length >= 100) { toast('文件数量已达上限（100）'); return; }
+    lastFileCreateAt = Date.now();
+    const f: FileItem = { id: uid(), name: uniqueName('未命名.txt', S.files), kind: 'doc', size: 0, updatedAt: Date.now(), fav: false, trashed: false, trashedAt: 0, content: '' };
+    S.files.unshift(f); fileCat = 'all'; fileQuery = ''; fileOpen = f.id; fileDraft = { name: f.name, content: '' }; pendingFileFocus = true; render();
+    toast(`已新建 ${f.name}`);
+  });
+  if (pendingFileFocus && fileOpen) { pendingFileFocus = false; $<HTMLTextAreaElement>('[data-file-content]', root)?.focus(); }
+  $<HTMLInputElement>('[data-file-name]', root)?.addEventListener('input', e => { if (fileDraft) fileDraft.name = (e.target as HTMLInputElement).value; });
+  $<HTMLTextAreaElement>('[data-file-content]', root)?.addEventListener('input', e => { if (fileDraft) fileDraft.content = (e.target as HTMLTextAreaElement).value; });
+  $('[data-file-back]', root)?.addEventListener('click', () => {
+    const backId = fileOpen; const dirty = fileDirty(); fileOpen = ''; fileDraft = null; render();
+    $(`[data-file="${backId}"]`)?.focus(); if (dirty) toast('文件未保存修改已丢弃'); });
+  $('[data-file-save]', root)?.addEventListener('click', () => {
+    const f = S.files.find(x => x.id === fileOpen); if (!f || !fileDraft) return;
+    const name = validFileName(fileDraft.name);
+    if (!name) { toast('文件名不合法：不能为空、不能含 / 或 \\、不能是纯扩展名'); $<HTMLInputElement>('[data-file-name]')?.focus(); return; }
+    const finalName = uniqueName(name, S.files, f.id); // 重名自动 (2) 后缀（含回收站判定）
+    f.name = finalName;
+    if (f.kind === 'doc') { f.content = fileDraft.content.slice(0, 20000); f.size = utf8Bytes(f.content); }
+    f.updatedAt = Date.now(); fileDraft = { name: f.name, content: f.content }; render();
+    $('[data-testid="file-save"]')?.focus();
+    toast(finalName !== name ? `已保存，重名自动改名为 ${finalName}` : '文件已保存');
+  });
+  $('[data-file-dup]', root)?.addEventListener('click', () => {
+    const f = S.files.find(x => x.id === fileOpen); if (!f) return;
+    if (storageUsed(S.files) + f.size > FILE_QUOTA) { toast('存储空间不足，无法复制；清空最近删除可释放空间'); return; }
+    if (S.files.length >= 100) { toast('文件数量已达上限（100）'); return; }
+    const copy: FileItem = { ...f, id: uid(), name: uniqueName(f.name, S.files), fav: false, trashed: false, trashedAt: 0, updatedAt: Date.now() };
+    S.files.unshift(copy); fileOpen = copy.id; fileDraft = { name: copy.name, content: copy.content }; render();
+    $('[data-file-back]')?.focus(); toast(`已复制为 ${copy.name}`);
+  });
+  $('[data-file-empty-trash]', root)?.addEventListener('click', () => {
+    const batch = S.files.map((f, i) => ({ f: { ...f }, i })).filter(x => x.f.trashed);
+    if (!batch.length) return;
+    const freed = batch.reduce((n, x) => n + x.f.size, 0);
+    S.files = S.files.filter(f => !f.trashed); render(); $('[data-testid="file-new"]')?.focus();
+    let undone = false;
+    toast(`最近删除已清空，释放 ${fmtSize(freed)}`, { label: '撤销', fn: () => {
+      if (undone) return; undone = true;
+      batch.forEach(({ f, i }) => { if (S.files.some(x => x.id === f.id)) return; // 按 id 去重，不吞后续新建
+        f.name = uniqueName(f.name, S.files, f.id);
+        S.files.splice(Math.min(i, S.files.length), 0, f); }); // 按原顺序位置恢复
+      render(); } });
+  });
   // generic mock
   let mockCount = 0;
   $('[data-mock-act]', root)?.addEventListener('click', e => {
@@ -1649,6 +1835,12 @@ export function init() {
       mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; render();
       (backId ? $(`[data-mail-open="${backId}"]`) : $('[data-testid="mail-new"]'))?.focus();
       if (dirty) toast('邮件草稿已丢弃');
+      return; }
+    if (e.key === 'Escape' && S.screen === 'app' && S.app === 'files') { // 分层：搜索清词 > 编辑草稿放弃 > 详情回列表
+      const ae1 = document.activeElement as HTMLElement | null;
+      if (ae1?.dataset && 'fileSearch' in ae1.dataset) { if (fileQuery) { fileQuery = ''; render(); $<HTMLInputElement>('[data-file-search]')?.focus(); } else ae1.blur(); return; }
+      if (fileOpen && fileDirty()) { const f = S.files.find(x => x.id === fileOpen); fileDraft = f ? { name: f.name, content: f.content } : null; render(); toast('文件未保存修改已丢弃'); return; }
+      if (fileOpen) { const backId = fileOpen; fileOpen = ''; fileDraft = null; render(); $(`[data-file="${backId}"]`)?.focus(); }
       return; }
     if (e.key === 'Escape' && S.screen === 'app' && S.app === 'maps') {
       const ae0 = document.activeElement as HTMLElement | null;

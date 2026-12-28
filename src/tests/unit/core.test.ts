@@ -136,3 +136,40 @@ describe('round12 maps route/progress', () => {
     expect(navProgress(plan, -500).remainM).toBe(450); // 墙钟回拨 clamp
   });
 });
+
+import { fmtSize, utf8Bytes, validFileName, uniqueName, visibleFiles, storageUsed, type FileItem } from '../../lib/files';
+describe('round13 files pure logic', () => {
+  const mk = (id: string, name: string, extra: Partial<FileItem> = {}): FileItem =>
+    ({ id, name, kind: 'doc', size: 10, updatedAt: 100, fav: false, trashed: false, trashedAt: 0, content: '', ...extra });
+  it('uniqueName: suffix before ext, loops, case-insensitive, exclude self, no-ext', () => {
+    const files = [mk('1', 'a.txt'), mk('2', 'a (2).txt'), mk('3', 'B.TXT'), mk('4', '素材包')];
+    expect(uniqueName('a.txt', files)).toBe('a (3).txt');
+    expect(uniqueName('b.txt', files)).toBe('b (2).txt'); // 大小写不敏感
+    expect(uniqueName('B.TXT', files, '3')).toBe('B.TXT'); // 自身改名不自撞
+    expect(uniqueName('素材包', files)).toBe('素材包 (2)');
+    expect(uniqueName('新文件.txt', files)).toBe('新文件.txt');
+  });
+  it('validFileName + utf8Bytes + fmtSize', () => {
+    expect(validFileName('  笔记.txt ')).toBe('笔记.txt');
+    expect(validFileName('')).toBeNull(); expect(validFileName('a/b.txt')).toBeNull();
+    expect(validFileName('.txt')).toBeNull(); expect(validFileName('..')).toBeNull(); expect(validFileName('a.')).toBeNull();
+    expect(utf8Bytes('中文🎵')).toBe(10); expect(utf8Bytes('')).toBe(0);
+    expect(fmtSize(0)).toBe('0 B'); expect(fmtSize(1536)).toBe('1.5 KB'); expect(fmtSize(1048576)).toBe('1.0 MB'); expect(fmtSize(-1)).toBe('0 B');
+  });
+  it('visibleFiles: cat/search/sort combo, trash by trashedAt, stable id tiebreak, storage incl trash', () => {
+    const files = [
+      mk('b', '乙.txt', { updatedAt: 100, size: 50 }),
+      mk('a', '甲.txt', { updatedAt: 100, size: 50 }),
+      mk('c', '图.jpg', { kind: 'img', updatedAt: 300, fav: true }),
+      mk('d', '评审.pdf', { kind: 'pdf', updatedAt: 200 }),
+      mk('e', '旧.txt', { trashed: true, trashedAt: 500, updatedAt: 999 }),
+      mk('f', '更旧.txt', { trashed: true, trashedAt: 600, updatedAt: 1 }),
+    ];
+    expect(visibleFiles(files, 'all', '', 'recent').map(f => f.id)).toEqual(['c', 'd', 'a', 'b']); // 全部不含回收站，同 updatedAt 按 id
+    expect(visibleFiles(files, 'doc', '', 'recent').map(f => f.id)).toEqual(['d', 'a', 'b']); // 文档含 PDF
+    expect(visibleFiles(files, 'trash', '', 'recent').map(f => f.id)).toEqual(['f', 'e']); // 按删除时间非 updatedAt
+    expect(visibleFiles(files, 'all', '甲', 'name').map(f => f.id)).toEqual(['a']);
+    expect(visibleFiles(files, 'fav', '', 'size').map(f => f.id)).toEqual(['c']);
+    expect(storageUsed(files)).toBe(140); // 含回收站
+  });
+});
