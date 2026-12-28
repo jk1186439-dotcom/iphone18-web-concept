@@ -76,3 +76,20 @@ describe('round6 datetime/temp', () => {
     expect(dayLabel(new Date(2026, 11, 31), '2026-12-29', '2026-12-30')).toBe('周四');
   });
 });
+
+import { normalizeBrowserUrl } from '../../lib/browser';
+describe('round7 calc fmt + browser normalize', () => {
+  it('fmt rejects non-finite, exponent for huge/tiny, parses back', () => {
+    expect(() => fmt(Infinity)).toThrow(); expect(() => fmt(NaN)).toThrow();
+    expect(fmt(1.5e12)).toBe('1.5e+12'); expect(Number(fmt(1.5e12))).toBe(1.5e12);
+    expect(fmt(0)).toBe('0'); expect(fmt(-0)).toBe('0');
+  });
+  it('normalize: concept/bookmark/bare word pass, schemes/space/overlong rejected', () => {
+    expect(normalizeBrowserUrl('concept://design')).toEqual({ ok: true, url: 'concept://design' });
+    expect(normalizeBrowserUrl('Design')).toEqual({ ok: true, url: 'concept://design' });
+    expect(normalizeBrowserUrl(' concept://Weather/page ')).toEqual({ ok: true, url: 'concept://weather/page' });
+    expect(normalizeBrowserUrl('')).toEqual({ ok: true, url: 'concept://home' });
+    for (const bad of ['https://example.com', 'JaVaScRiPt:alert(1)', 'data:text/html,x', 'concept://', 'concept:design', 'a b', '<img onerror=x>', 'x'.repeat(121)])
+      expect(normalizeBrowserUrl(bad).ok, bad).toBe(false);
+  });
+});

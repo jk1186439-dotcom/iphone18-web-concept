@@ -584,3 +584,123 @@ test('round6: calendar today semantics, enter-add focus, delete+undo anchor, XSS
   await page.locator('[data-cal-today]').click();
   await expect(page.locator(`[data-cal-day="${todayISO}"]`)).toHaveAttribute('aria-pressed', 'true');
 });
+
+test('round7 calculator: keyboard single-dispatch, decimal/error/repeat/history', async ({ page }) => {
+  await unlock(page); await openApp(page, 'calculator');
+  const out = page.locator('[data-calc-out]');
+  const press = async (ks: string[]) => { for (const k of ks) await page.locator(`[data-calc="${k}"]`).click(); };
+  await press(['1', '.', '.', '5', '+', '2', '.', '5', '=']);
+  await expect(out).toHaveText('4');
+  await expect(page.locator('[data-calc-expr]')).toHaveText('1.5 + 2.5 =');
+  await press(['C', '2', '+', '3', '=', '=', '=']); // repeat equals
+  await expect(out).toHaveText('11');
+  await press(['9', '=']); // manual digit clears repeat
+  await expect(out).toHaveText('9');
+  await press(['C', '8', '÷', '0', '=']);
+  await expect(out).toContainText('除数不能为零');
+  await press(['±', '%', '⌫', '+']); // error state ignores these, no NaN
+  await expect(out).toContainText('除数不能为零');
+  await press(['7']); // digit restarts from error
+  await expect(out).toHaveText('7');
+  // keyboard: force several re-renders (overlay open/close) then one key = one digit
+  await page.getByRole('button', { name: '打开控制中心' }).click();
+  await expect(page.getByTestId('control-center')).toBeVisible();
+  await page.keyboard.press('Escape'); // closes overlay, does not clear calc
+  await expect(out).toHaveText('7');
+  await page.locator('[data-calc="C"]').click();
+  await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+  await page.keyboard.press('1');
+  await expect(out).toHaveText('1'); // not 11: no accumulated listeners
+  await page.keyboard.press('Escape');
+  await expect(out).toHaveText('0');
+  // history row refills result and clears repeat; clear+undo
+  await press(['6', '×', '7', '=']);
+  await expect(out).toHaveText('42');
+  await press(['C']);
+  await page.locator('[data-calc-hist-row="0"]').click();
+  await expect(out).toHaveText('42');
+  await press(['=']);
+  await expect(out).toHaveText('42');
+  await page.locator('[data-calc-clear-hist]').click();
+  await expect(page.locator('[data-calc-hist]')).toContainText('暂无记录');
+  await page.locator('.toast button').click();
+  await expect(page.locator('[data-calc-hist]')).toContainText('6 × 7 = 42');
+});
+
+test('round7 notes: draft not persisted, dirty back, search, dirty-data healing', async ({ page }) => {
+  await unlock(page); await openApp(page, 'notes');
+  await page.getByTestId('note-new').click();
+  await expect(page.locator('[data-note-del]')).toHaveCount(0); // draft has no delete
+  await page.locator('[data-note-title]').fill('草稿不应落盘');
+  await page.locator('[data-note-back]').click();
+  await expect(page.getByTestId('app-notes')).not.toContainText('草稿不应落盘');
+  await expect(page.locator('.toast')).toContainText('未保存修改已放弃');
+  // empty save stays in editor
+  await page.getByTestId('note-new').click();
+  await page.getByTestId('note-save').click();
+  await expect(page.getByTestId('note-editor')).toBeVisible();
+  await page.locator('[data-note-body]').fill('只有正文也能存');
+  await page.getByTestId('note-save').click();
+  await expect(page.getByTestId('app-notes')).toContainText('无标题');
+  // search: case-insensitive, count, clear restores focus
+  await page.locator('[data-note-search]').fill('不存在的词xyz');
+  await expect(page.getByTestId('note-count')).toContainText('找到 0 条');
+  await page.locator('[data-note-clear-search]').click();
+  await expect(page.locator('[data-note-search]')).toBeFocused();
+  await expect(page.getByTestId('note-count')).toContainText('共 3 条');
+  // dirty storage: dup ids, bad fields, sentinel id filtered; page does not crash
+  await page.evaluate(() => localStorage.setItem('phone18:notes', JSON.stringify([
+    { id: 'a', title: '保留一', body: 'x', updatedAt: Date.now() },
+    { id: 'a', title: '重复应过滤', body: 'y' },
+    { id: 42, title: '坏id', body: 'z' },
+    { title: '缺id', body: 'z' },
+    { id: 'b', title: 123, body: 'z' },
+    null,
+  ])));
+  await page.reload();
+  await expect(page.getByTestId('app-notes')).toContainText('保留一');
+  await expect(page.getByTestId('app-notes')).not.toContainText('重复应过滤');
+  await expect(page.getByTestId('note-count')).toContainText('共 1 条');
+});
+
+test('round7 browser: per-tab history, normalize, endpoints, history jump/clear', async ({ page }) => {
+  await unlock(page); await openApp(page, 'browser');
+  await expect(page.locator('[data-b-back]')).toBeDisabled();
+  await expect(page.locator('[data-b-fwd]')).toBeDisabled();
+  await page.locator('[data-b-bookmark="concept://design"]').click();
+  await expect(page.locator('[data-b-url]')).toHaveValue('concept://design');
+  // tab 2 has its own history (still home)
+  await page.locator('[data-b-tab="1"]').click();
+  await expect(page.locator('[data-b-url]')).toHaveValue('concept://home');
+  await expect(page.locator('[data-b-back]')).toBeDisabled();
+  await page.locator('[data-b-url]').fill('Weather');
+  await page.locator('[data-b-url]').press('Enter');
+  await expect(page.locator('[data-b-url]')).toHaveValue('concept://weather');
+  // back to tab 1: still design with back enabled
+  await page.locator('[data-b-tab="0"]').click();
+  await expect(page.locator('[data-b-url]')).toHaveValue('concept://design');
+  await expect(page.locator('[data-b-back]')).toBeEnabled();
+  // rejected scheme: toast + address restored, no history push
+  const histLen = () => page.evaluate(() => (window as any).__PHONE_STATE__.browser.tabs[0].hist.length as number);
+  const before = await histLen();
+  await page.locator('[data-b-url]').fill('javascript:alert(1)');
+  await page.locator('[data-b-go]').click();
+  await expect(page.locator('.toast')).toContainText('不请求外部网络');
+  await expect(page.locator('[data-b-url]')).toHaveValue('concept://design');
+  expect(await histLen()).toBe(before);
+  // same page dedupe (case-insensitive bare word)
+  await page.locator('[data-b-url]').fill('DESIGN');
+  await page.locator('[data-b-go]').click();
+  await expect(page.locator('.toast')).toContainText('已在当前页');
+  expect(await histLen()).toBe(before);
+  // history row jump keeps forward history; clear + undo
+  await page.locator('[data-b-hist="0"]').click();
+  await expect(page.locator('[data-b-url]')).toHaveValue('concept://home');
+  await expect(page.locator('[data-b-fwd]')).toBeEnabled();
+  await expect(page.locator('[data-b-hist="0"]')).toHaveAttribute('aria-current', 'page');
+  await page.locator('[data-b-clear-hist]').click();
+  await expect(page.locator('[data-b-hist]')).toHaveCount(1);
+  await page.locator('.toast button').click();
+  await expect(page.locator('[data-b-hist]')).toHaveCount(2);
+  await expect(page.locator('[data-b-url]')).toHaveValue('concept://home');
+});

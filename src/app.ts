@@ -11,11 +11,12 @@ import { onSwipe, onLongPress } from './motion/gestures';
 import { progressPct } from './motion/progress';
 import { trapFocus } from './lib/a11y';
 import { localISO, isValidISODate, formatTemp, dayLabel } from './lib/datetime';
+import { normalizeBrowserUrl, browserTitle } from './lib/browser';
 
 type Theme = 'light' | 'dark' | 'glass' | 'oled';
 interface Settings { theme: Theme; speed: number; reduced: boolean; sound: boolean }
 interface Notif { id: string; app: string; icon: string; hue: number; title: string; body: string; time: string }
-interface Note { id: string; title: string; body: string; updated: string }
+interface Note { id: string; title: string; body: string; updated: string; updatedAt: number }
 interface CalEvent { id: string; date: string; title: string }
 
 const store = createStorage();
@@ -26,8 +27,8 @@ const defaultNotifs = (): Notif[] => [
   { id: 'n3', app: '天气', icon: '⛅', hue: 200, title: '嘉兴', body: '晴间多云，最高 18°，适合出门拍照', time: '1 小时前' },
 ];
 const defaultNotes = (): Note[] => [
-  { id: 'note1', title: '概念机灵感', body: '灵动岛不只是状态显示，要让它成为正在发生的事。', updated: '今天' },
-  { id: 'note2', title: '周末清单', body: '去南湖拍一组照片，试试新相机的色彩。', updated: '昨天' },
+  { id: 'note1', title: '概念机灵感', body: '灵动岛不只是状态显示，要让它成为正在发生的事。', updated: '今天', updatedAt: Date.now() },
+  { id: 'note2', title: '周末清单', body: '去南湖拍一组照片，试试新相机的色彩。', updated: '昨天', updatedAt: Date.now() - 86400000 },
 ];
 const S = {
   screen: 'lock', app: '', unlocked: false, overlay: '' as '' | 'control' | 'notifs' | 'switcher' | 'island' | 'search',
@@ -35,7 +36,7 @@ const S = {
   notifs: loadJSON<Notif[]>(store, 'phone18:notifications', defaultNotifs()),
   cc: loadJSON(store, 'phone18:control-center', { wifi: true, bt: true, flight: false, focus: false, torch: false, timer: false, rec: false, bright: 72, vol: 46, flightSaved: null as null | { wifi: boolean; bt: boolean }, flightOverride: {} as { wifi?: boolean; bt?: boolean } }),
   gallery: loadJSON(store, 'phone18:gallery', { count: 12, favs: [1, 4] as number[], shots: 0, deleted: [] as number[], meta: {} as Record<number, { zoom: number; front: boolean; mode: string }> }),
-  notes: loadJSON<Note[]>(store, 'phone18:notes', defaultNotes()),
+  notes: loadJSON<unknown>(store, 'phone18:notes', defaultNotes()) as Note[],
   events: loadJSON<unknown>(store, 'phone18:calendar', [{ id: 'e1', date: localISO(new Date()), title: '设计评审 15:00' }]) as CalEvent[],
   music: loadJSON(store, 'phone18:music', { track: 0, pos: 24, playing: false, repeat: 'all' as 'off' | 'all' | 'one', shuffle: false }),
   weather: loadJSON(store, 'phone18:weather', { city: '嘉兴', unit: 'C' as 'C' | 'F', offset: {} as Record<string, number>, updatedAt: 0, refreshCount: 0 }),
@@ -75,6 +76,15 @@ const cityTempC = (city = S.weather.city) => CITIES[city]!.temp + (S.weather.off
 const fmtT = (celsius: number) => formatTemp(celsius, S.weather.unit);
 // 日程校验：逐条过滤（一条脏数据不清全部），非数组才整表回退；id 去重、空标题过滤
 S.events = Array.isArray(S.events) ? S.events.filter(e => e && typeof e.id === 'string' && e.id && isValidISODate(e.date) && typeof e.title === 'string' && e.title.trim()).filter((e, i, a) => a.findIndex(x => x.id === e.id) === i).map(e => ({ id: e.id, date: e.date, title: e.title.slice(0, 60) })) : []; // 重复 id 保留首条
+// 备忘录校验：逐条过滤（一条脏数据不清全部），id 去重保首、哨兵 id 不入表；updatedAt 存完整时间戳，显示才格式化
+S.notes = Array.isArray(S.notes) ? S.notes.filter(n => n && typeof n.id === 'string' && n.id && !n.id.includes('\0') && typeof n.title === 'string' && typeof n.body === 'string')
+  .filter((n, i, a) => a.findIndex(x => x.id === n.id) === i)
+  .map(n => ({ id: n.id, title: n.title.slice(0, 80), body: n.body.slice(0, 5000), updated: typeof n.updated === 'string' ? n.updated.slice(0, 20) : '', updatedAt: Number.isFinite(n.updatedAt) && n.updatedAt >= 0 ? n.updatedAt : 0 })) : defaultNotes();
+function noteWhen(n: Note): string {
+  if (!n.updatedAt) return n.updated || '刚刚';
+  const d = new Date(n.updatedAt); const hm = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  return localISO(d) === localISO(new Date()) ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
 let lastToday = localISO(new Date());
 let recStartedAt = 0;
 let timers: number[] = []; let rafCleanup: (() => void) | null = null; let trapCleanup: (() => void) | null = null;
@@ -111,7 +121,7 @@ function persist() {
   saveJSON(store, 'phone18:notes', S.notes); saveJSON(store, 'phone18:calendar', S.events);
   saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:recent', S.recent); saveJSON(store, 'phone18:weather', S.weather);
   saveJSON(store, 'phone18:lastRoute', location.hash);
-  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events };
+  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) } };
 }
 function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
@@ -219,9 +229,34 @@ function islandExpandedHTML() {
 let camMode = '照片', camZoom = 1, camFront = false;
 let galView = -1, galZoom = 1, galSelect = false; const galSel = new Set<number>();
 let calMonth = new Date(); let calSel = localISO(new Date());
-let calcState = { cur: '0', acc: null as number | null, op: '', fresh: true, hist: [] as string[] };
-let noteEdit = ''; let browserTab = 0; let browserHist = ['concept://home']; let browserIdx = 0;
+interface CalcHist { text: string; result: number }
+const freshCalc = () => ({ cur: '0', acc: null as number | null, op: '', fresh: true, error: false, expr: '', lastOp: '', lastOperand: 0, hist: [] as CalcHist[] });
+let calcState = freshCalc();
+const NOTE_NEW = '\0new'; // uid 只产字母数字、校验层拒含 \0 的 id，哨兵不可能与真实 id 冲突
+let noteEdit = ''; let noteDraft = { title: '', body: '' }; let noteQuery = ''; let pendingNoteFocus = false;
+interface BrowserTab { hist: string[]; idx: number }
+const freshTabs = (): BrowserTab[] => [{ hist: ['concept://home'], idx: 0 }, { hist: ['concept://home'], idx: 0 }];
+let browserTab = 0; let browserTabs = freshTabs();
+const curTab = () => browserTabs[browserTab]!;
 
+function calcHistHTML(): string {
+  return calcState.hist.length ? calcState.hist.map((h, i) => `<button class="listrow" data-calc-hist-row="${i}" aria-label="历史 ${esc(h.text)}，点按填回结果"><span>${esc(h.text)}</span></button>`).join('')
+    : '<p class="muted">暂无记录 · 支持键盘输入</p>';
+}
+function filteredNotes(): Note[] {
+  const q = noteQuery.trim().toLowerCase();
+  return S.notes.filter(n => !q || n.title.toLowerCase().includes(q) || n.body.toLowerCase().includes(q));
+}
+function noteMetaHTML(): string {
+  const n = filteredNotes().length;
+  return `<p class="muted" aria-live="polite" data-testid="note-count" style="margin:8px 2px 0">${noteQuery.trim() ? `找到 ${n} 条` : `共 ${n} 条`}${noteQuery.trim() && !n ? ' <button data-note-clear-search>清除搜索</button>' : ''}</p>`;
+}
+function noteListHTML(): string {
+  const list = filteredNotes();
+  return list.length ? list.map(n => `<button class="card note-card spot" data-note="${n.id}" aria-label="备忘录 ${esc(n.title || '无标题')}，${esc(noteWhen(n))}"><b>${esc(n.title || '无标题')}</b>
+        <p class="muted">${esc(noteWhen(n))} · ${esc(n.body.slice(0, 42))}</p></button>`).join('')
+    : `<div class="empty">${noteQuery.trim() ? '没有匹配的备忘录' : '暂无备忘录'}</div>`;
+}
 function appHTML(id: string): string {
   switch (id) {
     case 'camera': { const vis = galVisible(); const latest = vis[vis.length - 1];
@@ -316,33 +351,37 @@ function appHTML(id: string): string {
       ${dayEvents.length ? dayEvents.map(e => `<div class="rowline"><span>📌 ${esc(e.title)}</span><button data-event-del="${e.id}" aria-label="删除日程「${esc(e.title)}」">✕</button></div>`).join('') : '<p class="muted">暂无日程</p>'}
       <div style="display:flex;gap:8px;margin-top:10px"><input class="field" data-event-input maxlength="60" placeholder="新建事件…" aria-label="新建事件">
       <button class="primary" data-event-add data-testid="event-add">添加</button></div></div></div>`; }
-    case 'calculator': return `<div class="appview" data-testid="app-calculator">${appHead('计算器')}
-      <div class="calc-out" data-calc-out aria-live="polite">${esc(calcState.cur)}</div>
+    case 'calculator': { const NAMES: Record<string, string> = { C: '清除', '⌫': '退格', '%': '百分号', '÷': '除', '×': '乘', '-': '减', '+': '加', '±': '取反', '.': '小数点', '=': '等于' };
+      return `<div class="appview" data-testid="app-calculator">${appHead('计算器')}
+      <div class="calc-expr" data-calc-expr aria-live="polite">${esc(calcState.expr)}</div>
+      <div class="calc-out" data-calc-out>${calcState.error ? '错误：除数不能为零' : esc(calcState.cur)}</div>
       <div class="calc-grid">${['C', '⌫', '%', '÷', '7', '8', '9', '×', '4', '5', '6', '-', '1', '2', '3', '+', '±', '0', '.', '='].map(k =>
-        `<button data-calc="${k}" class="${'÷×-+='.includes(k) ? 'op' : 'C⌫%±'.includes(k) ? 'fn' : ''}" aria-label="计算器 ${k}">${k}</button>`).join('')}</div>
-      <div class="card"><b>历史</b> <button data-calc-clear-hist style="float:right">清空</button>
-      <div data-calc-hist>${calcState.hist.length ? calcState.hist.map(h => `<div class="rowline"><span>${esc(h)}</span></div>`).join('') : '<p class="muted">暂无记录 · 支持键盘输入</p>'}</div></div></div>`;
-    case 'notes': { const editing = S.notes.find(n => n.id === noteEdit);
-      if (editing) return `<div class="appview" data-testid="note-editor">${appHead('备忘录', `<button class="iconbtn" data-note-del aria-label="删除备忘录">🗑</button>`)}
-        <div style="padding:0 16px"><input class="field" data-note-title value="${esc(editing.title)}" aria-label="标题" style="font-weight:700;font-size:18px;margin-bottom:10px">
-        <textarea class="field" data-note-body aria-label="内容">${esc(editing.body)}</textarea>
+        `<button data-calc="${k}" class="${'÷×-+='.includes(k) ? 'op' : 'C⌫%±'.includes(k) ? 'fn' : ''}" aria-label="计算器 ${NAMES[k] ?? k}">${k}</button>`).join('')}</div>
+      <div class="scroll"><div class="card"><b>历史</b> <button data-calc-clear-hist style="float:right" ${calcState.hist.length ? '' : 'disabled'}>清空</button>
+      <div data-calc-hist>${calcHistHTML()}</div></div></div></div>`; }
+    case 'notes': {
+      if (noteEdit) { const isNew = noteEdit === NOTE_NEW;
+        return `<div class="appview" data-testid="note-editor">${appHead('备忘录', isNew ? '' : `<button class="iconbtn" data-note-del aria-label="删除备忘录">🗑</button>`)}
+        <div style="padding:0 16px"><input class="field" data-note-title value="${esc(noteDraft.title)}" maxlength="80" placeholder="标题" aria-label="标题" style="font-weight:700;font-size:18px;margin-bottom:10px">
+        <textarea class="field" data-note-body maxlength="5000" placeholder="写点什么…" aria-label="内容">${esc(noteDraft.body)}</textarea>
         <button class="primary" data-note-save data-testid="note-save" style="margin-top:12px">保存</button>
-        <button data-note-back style="margin-left:8px">返回列表</button></div></div>`;
+        <button data-note-back style="margin-left:8px">返回列表</button></div></div>`; }
       return `<div class="appview" data-testid="app-notes">${appHead('备忘录', `<button class="iconbtn" data-note-new data-testid="note-new" aria-label="新建备忘录">＋</button>`)}
-        <div style="padding:0 16px 10px"><input class="field" data-note-search placeholder="搜索备忘录…" aria-label="搜索备忘录"></div>
-        <div class="scroll" data-note-list>${S.notes.map(n => `<button class="card note-card spot" data-note="${n.id}"><b>${esc(n.title)}</b>
-        <p class="muted">${esc(n.updated)} · ${esc(n.body.slice(0, 42))}</p></button>`).join('') || '<div class="empty">暂无备忘录</div>'}</div></div>`; }
-    case 'browser': { const url = browserHist[browserIdx]!;
+        <div style="padding:0 16px 10px"><input class="field" data-note-search value="${esc(noteQuery)}" placeholder="搜索备忘录…" aria-label="搜索备忘录">
+        <div data-note-meta>${noteMetaHTML()}</div></div>
+        <div class="scroll" data-note-list>${noteListHTML()}</div></div>`; }
+    case 'browser': { const tab = curTab(); const url = tab.hist[tab.idx]!;
       return `<div class="appview" data-testid="app-browser">${appHead('浏览器')}
-      <div class="addr"><button class="iconbtn" data-b-back aria-label="后退">‹</button><button class="iconbtn" data-b-fwd aria-label="前进">›</button>
+      <div class="addr"><button class="iconbtn" data-b-back ${tab.idx === 0 ? 'disabled' : ''} aria-label="后退${tab.idx === 0 ? '（已到最前）' : `到 ${esc(tab.hist[tab.idx - 1]!)}`}">‹</button><button class="iconbtn" data-b-fwd ${tab.idx >= tab.hist.length - 1 ? 'disabled' : ''} aria-label="前进${tab.idx >= tab.hist.length - 1 ? '（已到最后）' : `到 ${esc(tab.hist[tab.idx + 1]!)}`}">›</button>
       <input class="field" data-b-url value="${esc(url)}" aria-label="地址"><button class="primary" data-b-go>前往</button></div>
       <div class="loadbar"><i data-b-load style="width:100%"></i></div>
-      <div class="seg" style="padding:10px 16px 0">${['标签 1', '标签 2'].map((t, i) => `<button data-b-tab="${i}" aria-pressed="${browserTab === i}">${t}</button>`).join('')}</div>
-      <div class="scroll"><div class="card spot"><b>${url.includes('weather') ? '🌤️ 概念天气页' : url.includes('design') ? '🎨 设计实验室' : '🏠 概念主页'}</b>
+      <div class="seg" style="padding:10px 16px 0">${browserTabs.map((t, i) => `<button data-b-tab="${i}" aria-pressed="${browserTab === i}" aria-label="标签 ${i + 1}，当前页 ${esc(browserTitle(t.hist[t.idx]!))}">标签 ${i + 1}</button>`).join('')}</div>
+      <div class="scroll"><div class="card spot"><b>${esc(browserTitle(url))}</b>
       <p class="muted">本地 Mock 页面，不请求外部网络。当前地址：${esc(url)}（标签 ${browserTab + 1}）</p></div>
       <div class="card"><b>书签</b>${[['concept://design', '🎨 设计实验室'], ['concept://weather', '🌤️ 概念天气'], ['concept://home', '🏠 概念主页']].map(([u, l]) =>
-        `<button class="listrow" data-b-bookmark="${u}">${l}</button>`).join('')}</div>
-      <div class="card"><b>历史</b>${browserHist.map(h => `<div class="rowline"><span>${esc(h)}</span></div>`).join('')}</div></div></div>`; }
+        `<button class="listrow" data-b-bookmark="${u}" ${u === url ? 'aria-current="page"' : ''}>${l}</button>`).join('')}</div>
+      <div class="card"><b>历史</b> <button data-b-clear-hist style="float:right" ${tab.hist.length > 1 ? '' : 'disabled'}>清空</button>
+      ${tab.hist.map((h, i) => `<button class="listrow" data-b-hist="${i}" ${i === tab.idx ? 'aria-current="page"' : ''} aria-label="历史 ${esc(h)}${i === tab.idx ? '（当前页）' : ''}"><span>${i === tab.idx ? '● ' : ''}${esc(h)}</span></button>`).join('')}</div></div></div>`; }
     default: { const a = appById(id); if (!a) return `<div class="appview">${appHead('应用')}<div class="empty">应用不存在</div></div>`;
       return `<div class="appview" data-testid="app-${id}">${appHead(a.name)}<div class="scroll">
       <div class="card spot" style="text-align:center;padding:30px 18px"><div style="font-size:56px">${a.icon}</div>
@@ -359,7 +398,7 @@ function selectorFor(el: Element | null): string {
   if (!el || el === document.body) return '';
   const d = (el as HTMLElement).dataset || {};
   if (d.testid) return `[data-testid="${d.testid}"]`;
-  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput']) {
+  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow']) {
     if (k in d) { const attr = 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); return d[k] ? `[${attr}="${d[k]}"]` : `[${attr}]`; }
   }
   const label = el.getAttribute('aria-label');
@@ -368,6 +407,7 @@ function selectorFor(el: Element | null): string {
 }
 function render() {
   if (S.jiggle && (S.screen !== 'home' || S.overlay)) S.jiggle = false;
+  if (noteEdit && !(S.screen === 'app' && S.app === 'notes')) { noteEdit = ''; noteDraft = { title: '', body: '' }; } // 离开备忘录（锁屏/主屏/切 App）草稿不残留
   if (camRec.on && !(S.screen === 'app' && S.app === 'camera' && !S.overlay)) pendingToast = stopCamRec();
   const focusSel = selectorFor(document.activeElement);
   cleanup(); applySettings();
@@ -710,9 +750,62 @@ function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏�
   S.cc = { wifi: true, bt: true, flight: false, focus: false, torch: false, timer: false, rec: false, bright: 72, vol: 46, flightSaved: null, flightOverride: {} };
   S.weather = { city: '嘉兴', unit: 'C', offset: {}, updatedAt: 0, refreshCount: 0 }; S.recent = ['camera', 'music', 'settings', 'weather'];
   S.islandMode = 'idle'; S.timerSec = 300; S.callSec = 0; recStartedAt = 0; camRec = { on: false, startedAt: 0 };
-  S.homePage = 0; S.jiggle = false; S.overlay = ''; noteEdit = ''; calcState = { cur: '0', acc: null, op: '', fresh: true, hist: [] };
-  browserHist = ['concept://home']; browserIdx = 0; browserTab = 0; camMode = '照片'; camZoom = 1; camFront = false;
+  S.homePage = 0; S.jiggle = false; S.overlay = ''; noteEdit = ''; noteDraft = { title: '', body: '' }; noteQuery = ''; calcState = freshCalc();
+  browserTabs = freshTabs(); browserTab = 0; camMode = '照片'; camZoom = 1; camFront = false;
   go('home'); toast('已恢复初始数据');
+}
+function calcPress(k: string) { // cur 恒为合法数字串，错误态走 error 标志分离显示；左结合语义由表达式行明示
+  const st = calcState;
+  const applyResult = (r: number, expr: string) => {
+    if (!Number.isFinite(r)) throw new Error('结果超出范围');
+    st.hist.unshift({ text: `${expr} = ${fmt(r)}`, result: r }); st.hist = st.hist.slice(0, 30);
+    st.expr = `${expr} =`; st.cur = fmt(r); st.acc = null; st.op = ''; st.fresh = true;
+  };
+  try {
+    if (k === 'C') { const hist = st.hist; Object.assign(st, freshCalc()); st.hist = hist; }
+    else if (st.error) {
+      if (/^[0-9.]$/.test(k)) { const hist = st.hist; Object.assign(st, freshCalc()); st.hist = hist; st.cur = k === '.' ? '0.' : k; st.fresh = false; }
+      // 错误态其余键（±/%/⌫/运算符/=）忽略，不产生 NaN
+    }
+    else if (k === '⌫') {
+      if (!st.fresh) { const cut = st.cur.slice(0, -1); st.cur = (cut === '' || cut === '-') ? '0' : cut; }
+    }
+    else if (k === '±') st.cur = fmt(-Number(st.cur));
+    else if (k === '%') st.cur = fmt(Number(st.cur) / 100);
+    else if ('+-×÷'.includes(k)) {
+      if (st.acc !== null && st.op && !st.fresh) st.acc = calc(st.acc, st.op, Number(st.cur));
+      else if (st.acc === null || !st.op) st.acc = Number(st.cur);
+      // 已有待运算且 fresh：只换运算符（2 + 改 ×）
+      if (!Number.isFinite(st.acc)) throw new Error('结果超出范围');
+      st.op = k; st.cur = fmt(st.acc); st.expr = `${fmt(st.acc)} ${k}`; st.fresh = true; st.lastOp = '';
+    }
+    else if (k === '=') {
+      if (st.acc !== null && st.op) { // fresh 时以当前值作右操作数（保持既有 2 + = → 4 语义）
+        const right = Number(st.cur); const op = st.op; const left = st.acc;
+        applyResult(calc(left, op, right), `${fmt(left)} ${op} ${fmt(right)}`);
+        st.lastOp = op; st.lastOperand = right;
+      } else if (st.lastOp) { // 重复等号：用当前结果重复上次运算
+        const left = Number(st.cur);
+        applyResult(calc(left, st.lastOp, st.lastOperand), `${fmt(left)} ${st.lastOp} ${fmt(st.lastOperand)}`);
+      }
+    }
+    else { // 数字或小数点
+      if (st.fresh) {
+        if (!st.op) { st.expr = ''; st.lastOp = ''; } // 等号后输入新数：清重复运算
+        st.cur = k === '.' ? '0.' : k; st.fresh = false;
+      } else if (k === '.') { if (!st.cur.includes('.') && !st.cur.includes('e')) st.cur += '.'; }
+      else if (st.cur.replace(/[-.]/g, '').length < 12) st.cur = st.cur === '0' ? k : st.cur === '-0' ? '-' + k : st.cur + k;
+      // 12 位有效数字上限（小数点/负号不计），超限忽略不弹 toast 刷屏
+    }
+  } catch (e) {
+    st.error = true; st.expr = e instanceof Error && e.message.includes('除数') ? '除数不能为零' : '结果超出范围';
+    st.acc = null; st.op = ''; st.fresh = true; st.lastOp = '';
+  }
+  const out = $('[data-calc-out]'); if (out) out.textContent = st.error ? '错误：除数不能为零' : st.cur;
+  const ex = $('[data-calc-expr]'); if (ex) ex.textContent = st.expr; // aria-live 只随表达式（运算符/等号/错误）变化播报，不逐键刷屏
+  const hist = $('[data-calc-hist]'); if (hist) hist.innerHTML = calcHistHTML();
+  const clearBtn = $<HTMLButtonElement>('[data-calc-clear-hist]'); if (clearBtn) clearBtn.disabled = !st.hist.length;
+  blip(settings.sound, 500);
 }
 function bindApps(root: HTMLElement) {
   // camera
@@ -829,69 +922,115 @@ function bindApps(root: HTMLElement) {
     let undone = false;
     toast('日程已删除', { label: '撤销', fn: () => { if (undone || S.events.some(e => e.id === gone!.id)) return; undone = true; S.events.splice(Math.min(idx, S.events.length), 0, gone!); render(); } });
   }));
-  // calculator
-  const calcPress = (k: string) => {
-    const st = calcState;
-    try {
-      if (k === 'C') { st.cur = '0'; st.acc = null; st.op = ''; }
-      else if (k === '⌫') st.cur = st.cur.length > 1 ? st.cur.slice(0, -1) : '0';
-      else if (k === '±') st.cur = fmt(-Number(st.cur));
-      else if (k === '%') st.cur = fmt(Number(st.cur) / 100);
-      else if ('+-×÷'.includes(k)) { if (st.acc !== null && st.op && !st.fresh) st.acc = calc(st.acc, st.op, Number(st.cur)); else st.acc = Number(st.cur); st.op = k; st.cur = fmt(st.acc); st.fresh = true; }
-      else if (k === '=') {
-        if (st.acc !== null && st.op) { const r = calc(st.acc, st.op, Number(st.cur)); st.hist.unshift(`${fmt(st.acc)} ${st.op} ${st.cur} = ${fmt(r)}`); st.cur = fmt(r); st.acc = null; st.op = ''; st.fresh = true; }
-      } else { st.cur = st.fresh || st.cur === '0' ? (k === '.' ? '0.' : k) : st.cur + k; st.fresh = false; }
-    } catch { st.cur = '错误：除数不能为零'; st.acc = null; st.op = ''; st.fresh = true; }
-    const out = $('[data-calc-out]'); if (out) out.textContent = st.cur;
-    const hist = $('[data-calc-hist]'); if (hist) hist.innerHTML = st.hist.length ? st.hist.map(h => `<div class="rowline"><span>${esc(h)}</span></div>`).join('') : '<p class="muted">暂无记录</p>';
-    blip(settings.sound, 500);
-  };
+  // calculator（键盘走全局单一分发器，见 init；此处只绑按钮）
   $$('[data-calc]', root).forEach(b => b.addEventListener('click', () => calcPress(b.dataset.calc!)));
-  $('[data-calc-clear-hist]', root)?.addEventListener('click', () => { calcState.hist = []; render(); });
-  if (S.app === 'calculator') {
-    const kh = (e: KeyboardEvent) => { if (/^[0-9.+\-*/=]$/.test(e.key)||['Enter','Backspace','Escape'].includes(e.key)) e.preventDefault();
-      if (/^[0-9.]$/.test(e.key)) calcPress(e.key);
-      else if (e.key === 'Enter' || e.key === '=') calcPress('=');
-      else if (e.key === 'Backspace') calcPress('⌫');
-      else if (e.key === 'Escape') calcPress('C');
-      else if ('+-'.includes(e.key)) calcPress(e.key);
-      else if (e.key === '*') calcPress('×'); else if (e.key === '/') { e.preventDefault(); calcPress('÷'); }
-    };
-    document.addEventListener('keydown', kh);
-    const chk = window.setInterval(() => { if (S.app !== 'calculator') { document.removeEventListener('keydown', kh); clearInterval(chk); } }, 800); timers.push(chk);
-  }
-  // notes
-  $('[data-note-new]', root)?.addEventListener('click', () => {
-    const n = { id: uid(), title: '新备忘录', body: '', updated: '刚刚' }; S.notes.unshift(n); noteEdit = n.id; render();
+  $('[data-calc-hist]', root)?.addEventListener('click', e => { // 委托：hist innerHTML 重写后行点击仍有效
+    const row = (e.target as HTMLElement).closest<HTMLElement>('[data-calc-hist-row]'); if (!row) return;
+    const h = calcState.hist[Number(row.dataset.calcHistRow)]; if (!h) return;
+    calcState.cur = fmt(h.result); calcState.acc = null; calcState.op = ''; calcState.fresh = true;
+    calcState.error = false; calcState.expr = ''; calcState.lastOp = ''; // 填回后 = 不重复旧运算
+    const out = $('[data-calc-out]'); if (out) out.textContent = calcState.cur;
+    const ex = $('[data-calc-expr]'); if (ex) ex.textContent = '';
+    toast('已填回历史结果');
   });
-  $$('[data-note]', root).forEach(b => b.addEventListener('click', () => { noteEdit = b.dataset.note!; render(); }));
-  $('[data-note-back]', root)?.addEventListener('click', () => { noteEdit = ''; render(); });
+  $('[data-calc-clear-hist]', root)?.addEventListener('click', () => {
+    const gone = calcState.hist; if (!gone.length) return;
+    calcState.hist = []; render(); $('[data-calc="C"]')?.focus();
+    let undone = false;
+    toast('计算历史已清空', { label: '撤销', fn: () => { if (undone) return; undone = true; calcState.hist = [...calcState.hist, ...gone].slice(0, 30); render(); } });
+  });
+  // notes
+  const bindNoteCards = (scope: ParentNode) => $$('[data-note]', scope).forEach(b => b.addEventListener('click', () => {
+    const n = S.notes.find(x => x.id === b.dataset.note); if (!n) return;
+    noteEdit = n.id; noteDraft = { title: n.title, body: n.body }; pendingNoteFocus = true; render();
+  }));
+  const bindNoteMeta = (scope: ParentNode) => $('[data-note-clear-search]', scope)?.addEventListener('click', () => {
+    noteQuery = ''; render(); $<HTMLInputElement>('[data-note-search]')?.focus();
+  });
+  bindNoteCards(root); bindNoteMeta(root);
+  $('[data-note-new]', root)?.addEventListener('click', () => {
+    noteEdit = NOTE_NEW; noteDraft = { title: '', body: '' }; pendingNoteFocus = true; render(); // 草稿不入列表、不落盘，保存才插入
+  });
+  $<HTMLInputElement>('[data-note-title]', root)?.addEventListener('input', e => { noteDraft.title = (e.target as HTMLInputElement).value; });
+  $<HTMLTextAreaElement>('[data-note-body]', root)?.addEventListener('input', e => { noteDraft.body = (e.target as HTMLTextAreaElement).value; });
+  if (pendingNoteFocus && noteEdit) { pendingNoteFocus = false; $<HTMLInputElement>('[data-note-title]', root)?.focus(); }
+  $('[data-note-back]', root)?.addEventListener('click', () => {
+    const orig = noteEdit === NOTE_NEW ? { title: '', body: '' } : S.notes.find(n => n.id === noteEdit);
+    const dirty = orig ? (noteDraft.title !== orig.title || noteDraft.body !== orig.body) : false;
+    const backId = noteEdit; noteEdit = ''; noteDraft = { title: '', body: '' }; render();
+    (backId !== NOTE_NEW ? $(`[data-note="${backId}"]`) : $('[data-testid="note-new"]'))?.focus();
+    if (dirty) toast('未保存修改已放弃');
+  });
   $('[data-note-save]', root)?.addEventListener('click', () => {
-    const n = S.notes.find(x => x.id === noteEdit); if (!n) return;
-    n.title = $<HTMLInputElement>('[data-note-title]')!.value.trim() || '未命名';
-    n.body = $<HTMLTextAreaElement>('[data-note-body]')!.value; n.updated = '刚刚';
-    noteEdit = ''; render(); toast('备忘录已保存');
+    const title = noteDraft.title.trim().slice(0, 80); const body = noteDraft.body.slice(0, 5000);
+    if (!title && !body.trim()) { toast('标题和内容都为空，未保存'); $<HTMLInputElement>('[data-note-title]')?.focus(); return; }
+    let id = noteEdit;
+    if (noteEdit === NOTE_NEW) {
+      id = uid();
+      S.notes.unshift({ id, title: title || '无标题', body, updated: '', updatedAt: Date.now() });
+    } else {
+      const n = S.notes.find(x => x.id === noteEdit); if (!n) { noteEdit = ''; render(); return; }
+      n.title = title || '无标题'; n.body = body; n.updatedAt = Date.now();
+      S.notes = [n, ...S.notes.filter(x => x.id !== n.id)]; // 保存后移到顶部
+    }
+    noteEdit = ''; noteDraft = { title: '', body: '' }; render();
+    $(`[data-note="${id}"]`)?.focus(); toast('备忘录已保存');
   });
   $('[data-note-del]', root)?.addEventListener('click', () => {
-    const gone = S.notes.find(x => x.id === noteEdit); S.notes = S.notes.filter(x => x.id !== noteEdit); noteEdit = ''; render();
-    toast('备忘录已删除', gone ? { label: '撤销', fn: () => { S.notes.unshift(gone); render(); } } : undefined);
+    const idx = S.notes.findIndex(n => n.id === noteEdit); if (idx < 0) return;
+    const [gone] = S.notes.splice(idx, 1); noteEdit = ''; noteDraft = { title: '', body: '' }; render();
+    $('[data-testid="note-new"]')?.focus();
+    let undone = false;
+    toast('备忘录已删除', { label: '撤销', fn: () => {
+      if (undone || S.notes.some(n => n.id === gone!.id)) return; undone = true;
+      S.notes.splice(Math.min(idx, S.notes.length), 0, gone!); render(); $(`[data-note="${gone!.id}"]`)?.focus();
+    } });
   });
   $<HTMLInputElement>('[data-note-search]', root)?.addEventListener('input', e => {
-    const q = (e.target as HTMLInputElement).value.trim();
-    const list = S.notes.filter(n => !q || n.title.includes(q) || n.body.includes(q));
-    $('[data-note-list]')!.innerHTML = list.length ? list.map(n => `<button class="card note-card spot" data-note="${n.id}"><b>${esc(n.title)}</b><p class="muted">${esc(n.updated)} · ${esc(n.body.slice(0, 42))}</p></button>`).join('') : '<div class="empty">没有匹配的备忘录</div>';
-    $$('[data-note-list] [data-note]').forEach(b => b.addEventListener('click', () => { noteEdit = b.dataset.note!; render(); }));
+    noteQuery = (e.target as HTMLInputElement).value; // 只局部更新列表/计数，不整页 render 丢焦点
+    const list = $('[data-note-list]'); if (list) { list.innerHTML = noteListHTML(); bindNoteCards(list); }
+    const meta = $('[data-note-meta]'); if (meta) { meta.innerHTML = noteMetaHTML(); bindNoteMeta(meta); }
   });
-  // browser
-  const bGo = (url: string) => {
-    browserHist = browserHist.slice(0, browserIdx + 1); browserHist.push(url); browserIdx = browserHist.length - 1; render();
+  // browser（每标签独立历史；地址先 normalize 再入栈）
+  const bGo = (raw: string, focusAddr = false) => {
+    const tab = curTab(); const cur = tab.hist[tab.idx]!;
+    const norm = normalizeBrowserUrl(raw);
+    if (!norm.ok) {
+      toast(norm.error);
+      const inp = $<HTMLInputElement>('[data-b-url]'); if (inp) { inp.value = cur; inp.focus(); inp.select(); }
+      return;
+    }
+    if (norm.url === cur) { toast('已在当前页'); return; }
+    tab.hist = tab.hist.slice(0, tab.idx + 1); tab.hist.push(norm.url);
+    if (tab.hist.length > 50) tab.hist = tab.hist.slice(tab.hist.length - 50); // 上限 50 丢最旧
+    tab.idx = tab.hist.length - 1; render();
+    if (focusAddr) $<HTMLInputElement>('[data-b-url]')?.focus();
     const bar = $('[data-b-load]'); if (bar) { bar.style.width = '18%'; later(260, () => { const b2 = $('[data-b-load]'); if (b2) b2.style.width = '100%'; }); }
   };
-  $('[data-b-go]', root)?.addEventListener('click', () => bGo($<HTMLInputElement>('[data-b-url]')!.value.trim() || 'concept://home'));
+  $('[data-b-go]', root)?.addEventListener('click', () => bGo($<HTMLInputElement>('[data-b-url]')!.value, true));
+  $<HTMLInputElement>('[data-b-url]', root)?.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); bGo((e.target as HTMLInputElement).value, true); }
+  });
   $$('[data-b-bookmark]', root).forEach(b => b.addEventListener('click', () => bGo(b.dataset.bBookmark!)));
-  $('[data-b-back]', root)?.addEventListener('click', () => { if (browserIdx > 0) { browserIdx--; render(); } else toast('没有更早的页面'); });
-  $('[data-b-fwd]', root)?.addEventListener('click', () => { if (browserIdx < browserHist.length - 1) { browserIdx++; render(); } else toast('没有更新的页面'); });
+  $('[data-b-back]', root)?.addEventListener('click', () => { const t = curTab(); if (t.idx > 0) { t.idx--; render(); } });
+  $('[data-b-fwd]', root)?.addEventListener('click', () => { const t = curTab(); if (t.idx < t.hist.length - 1) { t.idx++; render(); } });
   $$('[data-b-tab]', root).forEach(b => b.addEventListener('click', () => { browserTab = Number(b.dataset.bTab); render(); }));
+  $$('[data-b-hist]', root).forEach(b => b.addEventListener('click', () => { curTab().idx = Number(b.dataset.bHist); render(); })); // 点历史只改 idx，后续历史保留可前进回去
+  $('[data-b-clear-hist]', root)?.addEventListener('click', () => {
+    const tab = curTab(); if (tab.hist.length <= 1) return;
+    const snap = { hist: [...tab.hist], idx: tab.idx }; const clearedPage = tab.hist[tab.idx]!;
+    tab.hist = [clearedPage]; tab.idx = 0; render();
+    let undone = false;
+    toast('浏览历史已清空', { label: '撤销', fn: () => {
+      if (undone) return; undone = true;
+      const t = browserTabs[browserTabs.indexOf(tab)] ?? tab;
+      const extra = t.hist.slice(1); // 清空后新导航保留，拼在旧历史之后，不被快照吞掉
+      t.hist = [...snap.hist, ...extra].slice(-50);
+      t.idx = Math.min(t.hist.length - 1, t.idx === 0 ? snap.idx : snap.hist.length + t.idx - 1);
+      if (t.hist.length === 50 && snap.hist.length + extra.length > 50) t.idx = Math.max(0, t.idx - (snap.hist.length + extra.length - 50));
+      render();
+    } });
+  });
   // generic mock
   let mockCount = 0;
   $('[data-mock-act]', root)?.addEventListener('click', e => {
@@ -935,6 +1074,13 @@ export function init() {
       if (e.key === 'Escape' && S.jiggle) { S.jiggle = false; render(); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); setHomePage(S.homePage - 1); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); setHomePage(S.homePage + 1); }
+      return;
+    }
+    if (S.screen === 'app' && S.app === 'calculator') { // 单一分发：重置>浮层>输入框>计算器；按钮焦点时 Enter/空格走原生 click 防双触发
+      if (ae && ae.tagName === 'BUTTON' && (e.key === 'Enter' || e.key === ' ')) return;
+      const map: Record<string, string> = { '*': '×', '/': '÷', Enter: '=', '=': '=', Backspace: '⌫', Escape: 'C', '%': '%' };
+      const k = /^[0-9.+\-]$/.test(e.key) ? e.key : map[e.key];
+      if (k) { e.preventDefault(); calcPress(k); }
       return;
     }
     if (S.screen === 'app' && S.app === 'gallery' && galView >= 0) {
