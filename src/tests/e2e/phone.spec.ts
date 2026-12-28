@@ -200,3 +200,49 @@ test('375px mobile no h-scroll; keyboard unlock; reset data', async ({ page }) =
   await page.locator('[data-confirm-reset]').click();
   await expect(page.locator('.toast')).toContainText('已恢复初始数据');
 });
+
+test('round1: torch pressed, sheet focus trap+restore, notif swipe-clear+undo', async ({ page }) => {
+  const torch = page.locator('[data-lock-act="torch"]');
+  await expect(torch).toHaveAttribute('aria-pressed', 'false');
+  await torch.click();
+  await expect(page.locator('[data-lock-act="torch"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-lock-act="torch"]')).toHaveClass(/on/);
+  await unlock(page);
+  const trigger = page.getByRole('button', { name: '打开通知中心' });
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  const sheet = page.getByTestId('notification-center');
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toHaveAttribute('aria-modal', 'true');
+  // focus moved inside; Tab cycles without escaping
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press('Tab');
+    const inside = await page.evaluate(() => !!document.activeElement?.closest('[data-testid="notification-center"]'));
+    expect(inside).toBe(true);
+  }
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  const restored = await page.evaluate(() => document.activeElement?.getAttribute('aria-label'));
+  expect(restored).toBe('打开通知中心');
+  // swipe-left clear + undo restores original order
+  await trigger.click();
+  await expect(page.locator('[data-notif]')).toHaveCount(3);
+  const firstId = await page.locator('[data-notif]').first().getAttribute('data-notif');
+  const box = await page.locator('[data-notif]').first().boundingBox();
+  await page.mouse.move(box!.x + box!.width * 0.8, box!.y + box!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box!.x + box!.width * 0.8 - 130, box!.y + box!.height / 2, { steps: 10 });
+  await page.mouse.up();
+  await expect(page.locator('[data-notif]')).toHaveCount(2);
+  await page.locator('.toast button').click();
+  await expect(page.locator('[data-notif]')).toHaveCount(3);
+  expect(await page.locator('[data-notif]').first().getAttribute('data-notif')).toBe(firstId);
+  // vertical drag does not clear
+  const box2 = await page.locator('[data-notif]').first().boundingBox();
+  await page.mouse.move(box2!.x + 60, box2!.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(box2!.x + 55, box2!.y + 90, { steps: 8 });
+  await page.mouse.up();
+  await expect(page.locator('[data-notif]')).toHaveCount(3);
+  await page.keyboard.press('Escape');
+});

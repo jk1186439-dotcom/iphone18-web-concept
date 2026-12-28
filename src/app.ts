@@ -9,6 +9,7 @@ import { uid } from './lib/hash';
 import { toast } from './motion/toast';
 import { onSwipe, onLongPress } from './motion/gestures';
 import { progressPct } from './motion/progress';
+import { trapFocus } from './lib/a11y';
 
 type Theme = 'light' | 'dark' | 'glass' | 'oled';
 interface Settings { theme: Theme; speed: number; reduced: boolean; sound: boolean }
@@ -47,10 +48,11 @@ const CITIES: Record<string, { temp: number; cond: string; icon: string; kind: s
   '嘉兴': { temp: 18, cond: '晴间多云', icon: '⛅', kind: 'sun' }, '杭州': { temp: 16, cond: '小雨', icon: '🌧️', kind: 'rain' },
   '上饶': { temp: 20, cond: '晴', icon: '☀️', kind: 'sun' }, '哈尔滨': { temp: -6, cond: '小雪', icon: '🌨️', kind: 'snow' },
 };
-let timers: number[] = []; let rafCleanup: (() => void) | null = null;
+let timers: number[] = []; let rafCleanup: (() => void) | null = null; let trapCleanup: (() => void) | null = null;
+let triggerSel = ''; let pendingFocus = false; let pendingRestore = false;
 const every = (ms: number, fn: () => void) => { const t = window.setInterval(fn, ms); timers.push(t); return t; };
 const later = (ms: number, fn: () => void) => { const t = window.setTimeout(fn, ms); timers.push(t); return t; };
-function cleanup() { timers.forEach(t => { clearInterval(t); clearTimeout(t); }); timers = []; rafCleanup?.(); rafCleanup = null; }
+function cleanup() { timers.forEach(t => { clearInterval(t); clearTimeout(t); }); timers = []; rafCleanup?.(); rafCleanup = null; trapCleanup?.(); trapCleanup = null; }
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s);
 const $$ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => [...r.querySelectorAll<T>(s)];
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
@@ -92,9 +94,12 @@ function islandLabel() {
 }
 const tile = (hue: number, icon: string) => `<span class="tile" style="background:linear-gradient(145deg,hsl(${hue} 85% 62%),hsl(${hue + 40} 80% 45%))">${icon}</span>`;
 
+function notifInner(n: Notif) {
+  return `<span class="ic" style="background:linear-gradient(145deg,hsl(${n.hue} 85% 60%),hsl(${n.hue + 40} 80% 45%))">${n.icon}</span>
+  <span style="flex:1"><b>${esc(n.title)}</b> <span class="muted">${esc(n.time)}</span><span class="notif-body">${esc(n.body)}</span></span>`;
+}
 function notifCard(n: Notif, clearable = false) {
-  return `<div class="notif glass rise" data-notif="${n.id}"><span class="ic" style="background:linear-gradient(145deg,hsl(${n.hue} 85% 60%),hsl(${n.hue + 40} 80% 45%))">${n.icon}</span>
-  <span style="flex:1"><b>${esc(n.title)}</b> <span class="muted">${esc(n.time)}</span><p>${esc(n.body)}</p></span>
+  return `<div class="notif glass rise" data-notif="${n.id}">${notifInner(n)}
   ${clearable ? `<button data-clear-notif="${n.id}" aria-label="清除通知 ${esc(n.title)}">✕</button>` : ''}</div>`;
 }
 function lockHTML() {
@@ -102,8 +107,8 @@ function lockHTML() {
     <div style="font-size:21px" aria-hidden="true">${S.unlocked ? '🔓' : '🔒'}</div>
     <div class="date">${todayStr()}</div><div class="clock" data-testid="lock-clock">${nowTime()}</div>
     <div class="wx">${CITIES[S.weatherCity]!.icon} ${S.weatherCity} ${CITIES[S.weatherCity]!.temp}° · ${CITIES[S.weatherCity]!.cond}</div>
-    <div data-testid="lock-notifs">${S.notifs.slice(0, 3).map(n => `<button style="width:100%;text-align:left;padding:0" data-open-notifs aria-label="通知 ${esc(n.title)}">${notifCard(n)}</button>`).join('') || '<p class="muted" style="color:#fff">没有新通知</p>'}</div>
-    <div class="lock-actions"><button class="round-btn glass" data-lock-act="torch" aria-label="手电筒">${S.cc.torch ? '🔦' : '🔦'}</button>
+    <div data-testid="lock-notifs">${S.notifs.slice(0, 3).map(n => `<button class="notif glass rise" data-open-notifs aria-label="通知 ${esc(n.title)}，打开通知中心">${notifInner(n)}</button>`).join('') || '<p class="muted" style="color:#fff">没有新通知</p>'}</div>
+    <div class="lock-actions"><button class="round-btn glass ${S.cc.torch ? 'on' : ''}" data-lock-act="torch" aria-pressed="${S.cc.torch}" aria-label="手电筒${S.cc.torch ? '（已打开）' : ''}">🔦</button>
     <button class="round-btn glass" data-lock-act="camera" aria-label="打开相机">📷</button></div>
     <button class="unlock-hint" data-unlock data-testid="unlock">向上滑动解锁 ⌃</button></div></div>`;
 }
@@ -125,7 +130,7 @@ function appHead(title: string, extra = '') {
 function overlayHTML() {
   if (S.overlay === 'control') {
     const t = (k: string, icon: string, label: string) => `<button class="cc-tile" data-cc="${k}" aria-pressed="${Boolean((S.cc as Record<string, unknown>)[k])}" data-testid="cc-${k}"><span class="g">${icon}</span>${label}</button>`;
-    return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-label="控制中心" data-testid="control-center">
+    return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-modal="true" aria-label="控制中心" data-testid="control-center">
       <h3 style="margin:2px 0 14px">控制中心</h3><div class="cc-grid">
       ${t('flight', '✈️', '飞行模式')}${t('wifi', '📶', 'Wi-Fi')}${t('bt', '🛜', '蓝牙')}${t('focus', '🌙', '专注模式')}
       ${t('torch', '🔦', '手电筒')}${t('timer', '⏱️', '计时器')}${t('rec', '⏺️', '屏幕录制')}${t('music-cc', '🎵', '音乐')}</div>
@@ -136,15 +141,15 @@ function overlayHTML() {
       <div class="card" style="margin:10px 0 0"><b>${esc(TRACKS[S.music.track]!.title)}</b><p class="muted">${S.music.playing ? '正在播放' : '已暂停'} · ${esc(TRACKS[S.music.track]!.artist)}</p>
       <button class="primary" data-cc-play>${S.music.playing ? '⏸ 暂停' : '▶ 播放'}</button></div></div>`;
   }
-  if (S.overlay === 'notifs') return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-label="通知中心" data-testid="notification-center">
+  if (S.overlay === 'notifs') return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-modal="true" aria-label="通知中心" data-testid="notification-center">
     <div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0">通知中心</h3>
     ${S.notifs.length ? '<button data-clear-all>清除全部</button>' : ''}</div>
     ${S.notifs.length ? S.notifs.map(n => notifCard(n, true)).join('') : '<div class="empty" data-testid="notif-empty">🎉<br>没有新通知</div>'}</div>`;
-  if (S.overlay === 'switcher') return `<div class="switcher" data-testid="app-switcher"><div class="cards">
+  if (S.overlay === 'switcher') return `<div class="switcher" role="dialog" aria-modal="true" aria-label="多任务" data-testid="app-switcher"><div class="cards">
     ${S.recent.map(id => { const a = appById(id)!; return `<div class="taskcard spot" data-task="${id}">${tile(a.hue, a.icon)}<b style="font-size:21px">${a.name}</b>
       <p class="muted">上滑关闭 · 点击恢复</p><button class="primary" data-resume="${id}">恢复 ${a.name}</button>
       <button data-close-task="${id}" aria-label="关闭${a.name}">上滑关闭 ✕</button></div>`; }).join('') || '<div class="empty" style="color:#fff">没有最近应用</div>'}</div></div>`;
-  if (S.overlay === 'search') return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-label="搜索" data-testid="search-sheet">
+  if (S.overlay === 'search') return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-modal="true" aria-label="搜索" data-testid="search-sheet">
     <input class="field" data-search-input placeholder="搜索应用…" aria-label="搜索应用"><div data-search-results style="margin-top:10px">
     ${APPS.slice(0, 6).map(a => `<button class="listrow" data-app="${a.id}">${a.icon} ${a.name}</button>`).join('')}</div></div>`;
   return '';
@@ -152,7 +157,7 @@ function overlayHTML() {
 function islandExpandedHTML() {
   if (S.overlay !== 'island') return '';
   const modes: [string, string][] = [['idle', '空闲'], ['music', '音乐'], ['timer', '计时器'], ['record', '录音'], ['nav', '导航'], ['call', '通话']];
-  return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-label="灵动岛活动" data-testid="island-sheet" style="top:118px">
+  return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-modal="true" aria-label="灵动岛活动" data-testid="island-sheet" style="top:118px">
     <h3 style="margin-top:0">灵动岛活动</h3><div class="seg">${modes.map(([k, l]) => `<button data-island-mode="${k}" aria-pressed="${S.islandMode === k}">${l}</button>`).join('')}</div>
     <p class="muted">当前：${S.islandMode}。左右滑动灵动岛也可切换活动，点击收起。</p>
     ${S.islandMode === 'music' ? `<button class="primary" data-cc-play>${S.music.playing ? '⏸ 暂停' : '▶ 播放'} ${esc(TRACKS[S.music.track]!.title)}</button>` : ''}
@@ -270,7 +275,19 @@ function appHTML(id: string): string {
   }
 }
 
+function selectorFor(el: Element | null): string {
+  if (!el || el === document.body) return '';
+  const d = (el as HTMLElement).dataset || {};
+  if (d.testid) return `[data-testid="${d.testid}"]`;
+  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','task','resume','closeTask']) {
+    if (k in d) { const attr = 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); return d[k] ? `[${attr}="${d[k]}"]` : `[${attr}]`; }
+  }
+  const label = el.getAttribute('aria-label');
+  if (label) return `[aria-label="${label.replace(/"/g, '')}"]`;
+  return '';
+}
 function render() {
+  const focusSel = selectorFor(document.activeElement);
   cleanup(); applySettings();
   const onLight = S.screen === 'app';
   const view = S.screen === 'lock' ? lockHTML() : S.screen === 'home' ? homeHTML() : appHTML(S.app);
@@ -281,7 +298,7 @@ function render() {
     ${view}
     <div class="statusbar ${onLight ? 'on-light' : ''}"><span data-clock>${nowTime()}</span><span>${S.cc.flight ? '✈️' : '📶'} ${S.cc.wifi ? 'Wi-Fi' : ''} 🔋86%</span>
       <span class="zones"><button data-zone="notifs" aria-label="打开通知中心"></button><button data-zone="island" aria-label="灵动岛"></button><button data-zone="control" aria-label="打开控制中心"></button></span></div>
-    <button class="island ${S.overlay === 'island' ? 'expanded' : ''}" data-island data-testid="island" aria-label="灵动岛，当前 ${S.islandMode}">${islandLabel()}</button>
+    <button class="island ${S.overlay === 'island' ? 'expanded' : ''}" data-island data-testid="island" aria-live="polite" aria-label="灵动岛，当前 ${S.islandMode}">${islandLabel()}</button>
     ${overlayHTML()}${islandExpandedHTML()}
     <button class="homebar ${onLight ? 'on-light' : ''}" data-homebar data-testid="homebar" aria-label="手势条：点击回主屏，上滑多任务"><i></i></button>
   </div></div></div>
@@ -295,6 +312,7 @@ function render() {
     <div class="seg"><button data-go-lock>🔒 锁屏</button><button data-go-home>🏠 主屏</button><button data-open-switcher>🗂 多任务</button></div>
     <p class="kbd-hint">非官方概念：不代表任何真实产品，与任何厂商无关联。数据仅存本机。</p></aside></main>`;
   bind(); startLoops(); persist();
+  if (focusSel && document.activeElement === document.body && !pendingFocus && !pendingRestore) $(focusSel)?.focus();
 }
 function startLoops() {
   every(1000, () => {
@@ -333,7 +351,24 @@ function startLoops() {
     rafCleanup = () => { dead = true; cancelAnimationFrame(raf); clearTimeout(raf); };
   }
 }
-function setOverlay(o: typeof S.overlay) { S.overlay = S.overlay === o ? '' : o; render(); }
+function setOverlay(o: typeof S.overlay) {
+  const next = S.overlay === o ? '' : o;
+  if (next && !S.overlay) { triggerSel = selectorFor(document.activeElement); pendingFocus = true; }
+  if (!next && S.overlay) pendingRestore = true;
+  S.overlay = next; render();
+}
+function removeNotif(id: string) {
+  const idx = S.notifs.findIndex(n => n.id === id); if (idx < 0) return;
+  const anchorId = idx > 0 ? S.notifs[idx - 1]!.id : null;
+  const [gone] = S.notifs.splice(idx, 1); render();
+  let undone = false;
+  toast('通知已清除', { label: '撤销', fn: () => {
+    if (undone || S.notifs.some(n => n.id === gone!.id)) return; undone = true;
+    const at = anchorId ? S.notifs.findIndex(n => n.id === anchorId) : -1;
+    if (at >= 0) S.notifs.splice(at + 1, 0, gone!); else S.notifs.unshift(gone!);
+    render();
+  } });
+}
 function bind() {
   const root = document.getElementById('app')!;
   $$('[data-theme]', root).forEach(b => b.addEventListener('click', () => { settings.theme = b.dataset.theme as Theme; blip(settings.sound); render(); toast('主题已切换'); }));
@@ -404,8 +439,28 @@ function bind() {
   vol?.addEventListener('input', () => { S.cc.vol = Number(vol.value); $('[data-vol-val]')!.textContent = vol.value + '%'; persist(); });
   $$('[data-cc-play]', root).forEach(b => b.addEventListener('click', togglePlay));
   // notifications
-  $$('[data-clear-notif]', root).forEach(b => b.addEventListener('click', () => { S.notifs = S.notifs.filter(n => n.id !== b.dataset.clearNotif); render(); toast('通知已清除'); }));
-  $('[data-clear-all]', root)?.addEventListener('click', () => { S.notifs = []; render(); toast('通知已全部清除'); });
+  $$('[data-clear-notif]', root).forEach(b => b.addEventListener('click', () => removeNotif(b.dataset.clearNotif!)));
+  $('[data-clear-all]', root)?.addEventListener('click', () => {
+    const gone = S.notifs; S.notifs = []; render(); let undone = false;
+    toast('通知已全部清除', { label: '撤销', fn: () => { if (undone) return; undone = true; S.notifs = [...gone, ...S.notifs.filter(n => !gone.some(g => g.id === n.id))]; render(); } });
+  });
+  $$('[data-notif]', root).forEach(card => {
+    let sx = 0, sy = 0, dx = 0, active = false;
+    card.addEventListener('pointerdown', e => { if ((e.target as HTMLElement).closest('button')) return; sx = e.clientX; sy = e.clientY; dx = 0; active = true; });
+    card.addEventListener('pointermove', e => {
+      if (!active) return; const mx = e.clientX - sx, my = e.clientY - sy;
+      if (Math.abs(mx) < 8 || Math.abs(mx) <= Math.abs(my)) return;
+      dx = Math.min(0, mx);
+      card.style.transform = `translateX(${dx}px)`; card.style.opacity = String(Math.max(.35, 1 + dx / 220));
+    });
+    const end = () => {
+      if (!active) return; active = false;
+      if (dx < -72) removeNotif(card.dataset.notif!);
+      else { card.style.transform = ''; card.style.opacity = ''; }
+      dx = 0;
+    };
+    card.addEventListener('pointerup', end); card.addEventListener('pointercancel', end);
+  });
   // switcher
   $$('[data-resume]', root).forEach(b => b.addEventListener('click', () => openApp(b.dataset.resume!)));
   $$('[data-close-task]', root).forEach(b => b.addEventListener('click', () => { S.recent = S.recent.filter(x => x !== b.dataset.closeTask); render(); toast('应用已关闭'); }));
@@ -419,6 +474,17 @@ function bind() {
     $$('[data-search-results] [data-app]').forEach(b => b.addEventListener('click', () => openApp(b.dataset.app!)));
   });
   bindApps(root);
+  if (S.overlay) {
+    const sheet = $('.sheet, .switcher', root);
+    if (sheet) {
+      trapCleanup = trapFocus(sheet);
+      if (pendingFocus) { pendingFocus = false; (sheet.querySelector<HTMLElement>('button,input,[tabindex]') || sheet).focus(); }
+    }
+  } else if (pendingRestore) {
+    pendingRestore = false;
+    const target = triggerSel ? $(triggerSel, root) : null;
+    (target || $('[data-homebar]', root))?.focus();
+  }
   // glass spot follow
   $$('.spot', root).forEach(el => el.addEventListener('pointermove', e => { const r = el.getBoundingClientRect(); el.style.setProperty('--mx', ((e.clientX - r.left) / r.width * 100) + '%'); el.style.setProperty('--my', ((e.clientY - r.top) / r.height * 100) + '%'); }));
 }
