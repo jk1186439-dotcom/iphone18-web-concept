@@ -704,3 +704,46 @@ test('round7 browser: per-tab history, normalize, endpoints, history jump/clear'
   await expect(page.locator('[data-b-hist]')).toHaveCount(2);
   await expect(page.locator('[data-b-url]')).toHaveValue('concept://home');
 });
+
+test('round8 island live region + unified mode request + anchors', async ({ page }) => {
+  await unlock(page);
+  const island = page.getByTestId('island');
+  await expect(island).not.toHaveAttribute('aria-live', /.*/);
+  await island.click();
+  await page.locator('[data-island-mode="timer"]').click();
+  await expect(island).toContainText(/5:00|4:59/);
+  await expect(page.getByTestId('island-live')).toContainText('计时器');
+  const live1 = await page.getByTestId('island-live').textContent();
+  await page.waitForTimeout(2200); // 秒数变化不重播
+  expect(await page.getByTestId('island-live').textContent()).toBe(live1);
+  await expect(island).toContainText(/4:5\d/); // 锚点推导倒计时
+  // 切到录制：计时停止，岛显示录制；再切导航：录制停止并播报
+  await page.locator('[data-island-mode="record"]').click();
+  await expect(island).toContainText('录制中');
+  await page.locator('[data-island-mode="nav"]').click();
+  await expect(island).toContainText('右转');
+  await expect(page.getByTestId('island-live')).toContainText('录制已停止');
+  await page.keyboard.press('Escape');
+  // live region 节点跨 render 不重建
+  const same = await page.evaluate(() => { const el = document.querySelector('[data-testid=island-live]'); (window as any).__liveEl = el; return Boolean(el); });
+  expect(same).toBe(true);
+  await page.getByTestId('homebar').click();
+  expect(await page.evaluate(() => document.querySelector('[data-testid=island-live]') === (window as any).__liveEl)).toBe(true);
+});
+
+test('round8 reduced-motion follows system until manual override', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.reload();
+  await expect(page.locator('html')).toHaveClass(/reduced/);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await expect(page.locator('html')).not.toHaveClass(/reduced/); // 非手动：跟随系统变化
+  // 手动开启后系统变化不再覆盖
+  await unlock(page);
+  await page.locator('.panel [data-set-toggle="reduced"]').click();
+  await expect(page.locator('html')).toHaveClass(/reduced/);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await expect(page.locator('html')).toHaveClass(/reduced/);
+  await page.reload();
+  await expect(page.locator('html')).toHaveClass(/reduced/); // manual 持久化
+});

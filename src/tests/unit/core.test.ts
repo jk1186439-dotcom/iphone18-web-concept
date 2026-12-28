@@ -93,3 +93,16 @@ describe('round7 calc fmt + browser normalize', () => {
       expect(normalizeBrowserUrl(bad).ok, bad).toBe(false);
   });
 });
+import { nextEcoState } from '../../lib/perf';
+describe('round8 eco hysteresis', () => {
+  it('needs 2 low windows to enable, 2 high to recover, band resets', () => {
+    let st = { eco: false, low: 0, high: 0 };
+    st = nextEcoState(st, 29.9); expect(st.eco).toBe(false);
+    st = nextEcoState(st, 30); expect(st).toEqual({ eco: false, low: 0, high: 0 }); // 边界 30 不算低
+    st = nextEcoState(st, 20); st = nextEcoState(st, 20); expect(st.eco).toBe(true);
+    st = nextEcoState(st, 50); expect(st.eco).toBe(true); // 边界 50 不算高
+    st = nextEcoState(st, 50.1); expect(st.eco).toBe(true);
+    st = nextEcoState(st, 60); expect(st.eco).toBe(false);
+    expect(nextEcoState(st, NaN)).toEqual(st);
+  });
+});

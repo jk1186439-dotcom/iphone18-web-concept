@@ -14,13 +14,14 @@ import { localISO, isValidISODate, formatTemp, dayLabel } from './lib/datetime';
 import { normalizeBrowserUrl, browserTitle } from './lib/browser';
 
 type Theme = 'light' | 'dark' | 'glass' | 'oled';
-interface Settings { theme: Theme; speed: number; reduced: boolean; sound: boolean }
+interface Settings { theme: Theme; speed: number; reduced: boolean; reducedManual: boolean; sound: boolean }
 interface Notif { id: string; app: string; icon: string; hue: number; title: string; body: string; time: string }
 interface Note { id: string; title: string; body: string; updated: string; updatedAt: number }
 interface CalEvent { id: string; date: string; title: string }
 
 const store = createStorage();
-const settings: Settings = loadJSON(store, 'phone18:settings', { theme: 'light', speed: 1, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, sound: true });
+const systemReduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const settings: Settings = loadJSON(store, 'phone18:settings', { theme: 'light', speed: 1, reduced: systemReduced(), reducedManual: false, sound: true });
 const defaultNotifs = (): Notif[] => [
   { id: 'n1', app: '信息', icon: '💬', hue: 130, title: '小林', body: '概念机的新交互看了吗？灵动岛展开好丝滑', time: '刚刚' },
   { id: 'n2', app: '日历', icon: '📅', hue: 0, title: '设计评审', body: '今天 15:00 · 带上最新原型', time: '12 分钟前' },
@@ -58,7 +59,9 @@ S.cc.flightSaved ??= null; S.cc.flightOverride ??= {}; S.cc.rec = false; // 录�
 // 载入校验（脏数据自愈：首次 render 的 persist 会写回合法值）
 if (!(['light', 'dark', 'glass', 'oled'] as string[]).includes(settings.theme)) settings.theme = 'light';
 if (![0.5, 1, 1.5].includes(settings.speed)) settings.speed = 1;
-if (typeof settings.reduced !== 'boolean') settings.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+// reduced 迁移：旧存储无 reducedManual 时，与系统值不同视为用户手动选择（保偏好），相同视为跟随系统
+if (typeof settings.reducedManual !== 'boolean') settings.reducedManual = typeof settings.reduced === 'boolean' && settings.reduced !== systemReduced();
+if (typeof settings.reduced !== 'boolean' || !settings.reducedManual) settings.reduced = systemReduced();
 if (typeof settings.sound !== 'boolean') settings.sound = true;
 S.music.repeat = (['off', 'all', 'one'] as string[]).includes(S.music.repeat) ? S.music.repeat : 'all';
 S.music.shuffle = S.music.shuffle === true;
@@ -86,7 +89,7 @@ function noteWhen(n: Note): string {
   return localISO(d) === localISO(new Date()) ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 let lastToday = localISO(new Date());
-let recStartedAt = 0;
+let recStartedAt = 0; let timerEndsAt = 0; let callStartedAt = 0; let musicAnchorAt = 0; // 时间戳锚点：后台节流不漂移，tick 只推导显示/查过期
 let timers: number[] = []; let rafCleanup: (() => void) | null = null; let trapCleanup: (() => void) | null = null;
 let triggerSel = ''; let pendingFocus = false; let pendingRestore = false;
 const every = (ms: number, fn: () => void) => { const t = window.setInterval(fn, ms); timers.push(t); return t; };
@@ -97,6 +100,19 @@ const $$ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = docu
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
 const nowTime = () => new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 const todayStr = () => new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' });
+// 常驻 live region（挂 body、#app 外，全量 re-render 不重建）：只播模式/状态变化，不播每秒秒数
+let lastRenderedMode = ''; const announcedKeys = new Set<string>(); let announceBuf: string[] = []; let announceTimer = 0;
+function announce(key: string, text: string) {
+  if (announcedKeys.has(key)) return; announcedKeys.add(key); announceBuf.push(text);
+  clearTimeout(announceTimer);
+  announceTimer = window.setTimeout(() => {
+    let el = document.querySelector('[data-testid=island-live]');
+    if (!el) { el = document.createElement('div'); el.className = 'sr'; el.setAttribute('data-testid', 'island-live'); el.setAttribute('aria-live', 'polite'); el.setAttribute('aria-atomic', 'true'); document.body.appendChild(el); }
+    el.textContent = announceBuf.join('，'); announceBuf = [];
+    window.setTimeout(() => announcedKeys.clear(), 4000);
+  }, 30);
+}
+const MODE_NAMES: Record<string, string> = { idle: '灵动岛空闲', music: '灵动岛音乐', timer: '灵动岛计时器运行中', record: '灵动岛录制中', nav: '灵动岛导航', call: '灵动岛通话中' };
 function galVisible(): number[] { const total = S.gallery.count + S.gallery.shots; const del = new Set(S.gallery.deleted); return Array.from({ length: total }, (_, i) => i).filter(i => !del.has(i)); }
 let suppressClickUntil = 0;
 let camRec = { on: false, startedAt: 0 }; let lastShotAt = 0; let pendingToast = '';
@@ -420,7 +436,7 @@ function render() {
     ${view}
     <div class="statusbar ${onLight ? 'on-light' : ''}"><span data-clock>${nowTime()}</span><span>${S.cc.flight ? '✈️' : '📶'} ${S.cc.wifi ? 'Wi-Fi' : ''} 🔋86%</span>
       <span class="zones"><button data-zone="notifs" aria-label="打开通知中心"></button><button data-zone="island" aria-label="灵动岛"></button><button data-zone="control" aria-label="打开控制中心"></button></span></div>
-    <button class="island ${S.overlay === 'island' ? 'expanded' : ''}" data-island data-testid="island" aria-live="polite" aria-label="灵动岛，当前 ${S.islandMode}">${islandLabel()}</button>
+    <button class="island ${S.overlay === 'island' ? 'expanded' : ''}" data-island data-testid="island" aria-label="灵动岛，当前 ${S.islandMode}">${islandLabel()}</button>
     ${overlayHTML()}${islandExpandedHTML()}${resetOpen ? `<div class="modal-wrap"><div class="modal" role="alertdialog" aria-modal="true" aria-label="清空确认" data-testid="reset-dialog"><h3>清空本地数据？</h3>
       <p class="muted">设置、控制中心、通知、备忘录、日程、相册、音乐、最近使用将恢复初始 Mock，并回到主屏。</p>
       <button class="primary" data-confirm-reset>确认清空</button> <button data-cancel-reset>取消</button></div></div>` : ''}
@@ -436,30 +452,42 @@ function render() {
     <div class="seg"><button data-go-lock>🔒 锁屏</button><button data-go-home>🏠 主屏</button><button data-open-switcher>🗂 多任务</button></div>
     <p class="kbd-hint">非官方概念：不代表任何真实产品，与任何厂商无关联。数据仅存本机。</p></aside></main>`;
   bind(); startLoops(); persist();
+  if (S.islandMode !== lastRenderedMode) { const first = lastRenderedMode === ''; lastRenderedMode = S.islandMode; if (!first) announce('mode:' + S.islandMode, MODE_NAMES[S.islandMode]!); }
   if (pendingToast) { const m = pendingToast; pendingToast = ''; toast(m); }
   if (focusSel && document.activeElement === document.body && !pendingFocus && !pendingRestore) $(focusSel)?.focus();
 }
+function startTimer(sec = 300) { S.cc.timer = true; S.timerSec = sec; timerEndsAt = Date.now() + sec * 1000; }
+function stopTimer() { S.cc.timer = false; timerEndsAt = 0; }
+function syncMusicPos() { // 锚点为真源：pos 由 anchorPos+elapsed 推导，墙钟回拨 clamp 非负
+  if (S.music.playing && musicAnchorAt) { const t = TRACKS[S.music.track]!; S.music.pos = Math.min(t.dur, S.music.pos + Math.max(0, (Date.now() - musicAnchorAt) / 1000)); musicAnchorAt = Date.now(); }
+}
+function reanchorMusic() { musicAnchorAt = S.music.playing ? Date.now() : 0; }
+function tickOnce() { // 1s interval 与 visibilitychange 回前台共用；过期/播完只触发一次，不补多首/多秒
+  const tISO = localISO(new Date());
+  if (tISO !== lastToday) { if (calSel === lastToday) calSel = tISO; lastToday = tISO; render(); return; }
+  $$('[data-clock]').forEach(e => e.textContent = nowTime());
+  const lc = $('[data-testid=lock-clock]'); if (lc) lc.textContent = nowTime();
+  if (S.music.playing && !seeking) {
+    syncMusicPos(); const t = TRACKS[S.music.track]!;
+    if (S.music.pos >= t.dur) { onTrackEnd(); reanchorMusic(); render(); return; }
+    const bar = $('[data-music-bar]'); if (bar) bar.style.width = progressPct(S.music.pos, t.dur) + '%';
+    const pos = $('[data-music-pos]'); if (pos) pos.textContent = fmtDur(Math.floor(S.music.pos));
+    const seek = $<HTMLInputElement>('[data-seek]'); if (seek) { seek.value = String(Math.floor(S.music.pos)); seek.setAttribute('aria-valuetext', `${fmtDur(Math.floor(S.music.pos))} / ${fmtDur(t.dur)}`); }
+    const before = S.islandMode; refreshIsland();
+    if (S.islandMode !== before) { const isl = $('[data-island]'); if (isl) { isl.innerHTML = islandLabel(); isl.setAttribute('aria-label', `灵动岛，当前 ${S.islandMode}`); } lastRenderedMode = S.islandMode; announce('mode:' + S.islandMode, MODE_NAMES[S.islandMode]!); }
+    persist();
+  }
+  if (camRec.on) { const e = $('[data-cam-rec-time]'); if (e) e.textContent = fmtDur(Math.max(0, Math.floor((Date.now() - camRec.startedAt) / 1000))); }
+  if (S.cc.rec && recStartedAt) { const e = $('[data-testid=island-rec]'); if (e) e.textContent = `录制中 ${fmtDur(Math.max(0, Math.floor((Date.now() - recStartedAt) / 1000)))}`; }
+  if (S.cc.timer && timerEndsAt) {
+    const remain = Math.ceil((timerEndsAt - Date.now()) / 1000);
+    if (remain <= 0) { stopTimer(); S.timerSec = 0; refreshIsland(); announce('timer:done', '计时器时间到'); render(); toast('计时器时间到'); return; }
+    S.timerSec = remain; const e = $('[data-testid=island-timer]'); if (e) e.textContent = fmtDur(remain);
+  }
+  if (S.islandMode === 'call' && callStartedAt) { S.callSec = Math.max(0, Math.floor((Date.now() - callStartedAt) / 1000)); const isl = $('[data-island]'); if (isl && S.overlay !== 'island') isl.innerHTML = islandLabel(); }
+}
 function startLoops() {
-  every(1000, () => {
-    const tISO = localISO(new Date());
-    if (tISO !== lastToday) { if (calSel === lastToday) calSel = tISO; lastToday = tISO; render(); return; } // 跨午夜：今天高亮/预报标签不回落过期
-    $$('[data-clock]').forEach(e => e.textContent = nowTime());
-    const lc = $('[data-testid=lock-clock]'); if (lc) lc.textContent = nowTime();
-    if (S.music.playing && !seeking) { // 拖动进度期间 tick 不推进、不重建滑块
-      S.music.pos += 1; const t = TRACKS[S.music.track]!;
-      if (S.music.pos >= t.dur) { onTrackEnd(); render(); return; }
-      const bar = $('[data-music-bar]'); if (bar) bar.style.width = progressPct(S.music.pos, t.dur) + '%';
-      const pos = $('[data-music-pos]'); if (pos) pos.textContent = fmtDur(Math.floor(S.music.pos));
-      const seek = $<HTMLInputElement>('[data-seek]'); if (seek) { seek.value = String(Math.floor(S.music.pos)); seek.setAttribute('aria-valuetext', `${fmtDur(Math.floor(S.music.pos))} / ${fmtDur(t.dur)}`); }
-      const before = S.islandMode; refreshIsland();
-      if (S.islandMode !== before) { const isl = $('[data-island]'); if (isl) { isl.innerHTML = islandLabel(); isl.setAttribute('aria-label', `灵动岛，当前 ${S.islandMode}`); } }
-      persist();
-    }
-    if (camRec.on) { const e = $('[data-cam-rec-time]'); if (e) e.textContent = fmtDur(Math.floor((Date.now() - camRec.startedAt) / 1000)); }
-    if (S.cc.rec && recStartedAt) { const e = $('[data-testid=island-rec]'); if (e) { const sec = Math.floor((Date.now() - recStartedAt) / 1000); e.textContent = `录制中 ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; } }
-    if (S.cc.timer && S.timerSec > 0) { S.timerSec--; if (S.timerSec === 0) { S.cc.timer = false; refreshIsland(); render(); toast('计时器时间到'); return; } const e = $('[data-testid=island-timer]'); if (e) e.textContent = `${Math.floor(S.timerSec / 60)}:${String(S.timerSec % 60).padStart(2, '0')}`; }
-    if (S.islandMode === 'call') { S.callSec++; const isl = $('[data-island]'); if (isl && S.overlay !== 'island') isl.innerHTML = islandLabel(); }
-  });
+  every(1000, tickOnce);
   const canvas = $<HTMLCanvasElement>('#cam-canvas');
   if (canvas) {
     const ctx = canvas.getContext('2d')!; let t0 = performance.now(); let raf = 0; let dead = false;
@@ -507,6 +535,20 @@ function refreshIsland() { // 只读状态重算：录制 > 计时器 > 音乐(�
   else if (S.music.playing) { if (S.islandMode !== 'nav' && S.islandMode !== 'call') S.islandMode = 'music'; }
   else if (S.islandMode === 'record' || S.islandMode === 'timer' || S.islandMode === 'music') S.islandMode = 'idle';
 }
+function requestIslandMode(mode: typeof S.islandMode) { // 滑切与模式按钮统一入口：离开副作用模式先清理，显示仍过优先级 record>timer
+  const prev = S.islandMode;
+  if (prev !== mode) {
+    if (prev === 'record' && S.cc.rec) { S.cc.rec = false; recStartedAt = 0; announce('record:stopped', '录制已停止'); }
+    if (prev === 'timer' && S.cc.timer) stopTimer();
+    if (prev === 'call') { callStartedAt = 0; S.callSec = 0; announce('call:ended', '通话已结束'); }
+  }
+  if (mode === 'timer' && !S.cc.timer) startTimer(300);
+  if (mode === 'record' && !S.cc.rec) { S.cc.rec = true; recStartedAt = Date.now(); }
+  if (mode === 'call' && prev !== 'call') { callStartedAt = Date.now(); S.callSec = 0; }
+  S.islandMode = mode;
+  if (S.cc.rec) S.islandMode = 'record'; else if (S.cc.timer) S.islandMode = 'timer'; // 优先级覆盖手动请求，announce 只播实际显示（render 内）
+  render();
+}
 let resetOpen = false; let resetTriggerSel = '';
 let seeking = false; let shuffleHist: number[] = []; // 随机历史只存内存；关随机/点队列行时清空
 function shuffleNext(auto: boolean): boolean { // 返回是否继续播放
@@ -549,7 +591,7 @@ function bind() {
   $$('[data-theme]', root).forEach(b => b.addEventListener('click', () => { settings.theme = b.dataset.theme as Theme; blip(settings.sound); render(); toast('主题已切换'); }));
   $$('[data-speed]', root).forEach(b => b.addEventListener('click', () => { settings.speed = Number(b.dataset.speed); render(); }));
   $$('[data-set-toggle]', root).forEach(b => b.addEventListener('click', () => {
-    const k = b.dataset.setToggle as 'reduced' | 'sound'; settings[k] = !settings[k]; render();
+    const k = b.dataset.setToggle as 'reduced' | 'sound'; settings[k] = !settings[k]; if (k === 'reduced') settings.reducedManual = true; render();
     toast(k === 'reduced' ? (settings.reduced ? '已减少动态效果' : '动态效果已开启') : (settings.sound ? '音效已开启' : '音效已关闭'));
   }));
   $$('[data-app]', root).forEach(b => {
@@ -597,12 +639,12 @@ function bind() {
   onSwipe(isl, d => {
     const modes: typeof S.islandMode[] = ['idle', 'music', 'timer', 'record', 'nav', 'call'];
     const i = modes.indexOf(S.islandMode);
-    S.islandMode = modes[(i + (d === 'left' ? 1 : modes.length - 1)) % modes.length]!; render();
+    requestIslandMode(modes[(i + (d === 'left' ? 1 : modes.length - 1)) % modes.length]!);
   });
   $$('[data-close-overlay]', root).forEach(b => b.addEventListener('click', () => setOverlay('')));
-  $$('[data-island-mode]', root).forEach(b => b.addEventListener('click', () => { S.islandMode = b.dataset.islandMode as typeof S.islandMode; if (S.islandMode === 'call') S.callSec = 0; if (S.islandMode === 'timer') S.cc.timer = true; if (S.islandMode === 'record' && !recStartedAt) recStartedAt = Date.now(); render(); }));
+  $$('[data-island-mode]', root).forEach(b => b.addEventListener('click', () => requestIslandMode(b.dataset.islandMode as typeof S.islandMode)));
   $('[data-open-island]', root)?.addEventListener('click', () => setOverlay('island'));
-  $('[data-timer-reset]', root)?.addEventListener('click', () => { S.timerSec = 300; render(); });
+  $('[data-timer-reset]', root)?.addEventListener('click', () => { startTimer(300); render(); });
   // control center
   const CC_NAMES: Record<string, string> = { flight: '飞行模式', wifi: 'Wi-Fi', bt: '蓝牙', focus: '专注模式', torch: '手电筒', timer: '计时器', rec: '屏幕录制' };
   $$('[data-cc]', root).forEach(b => b.addEventListener('click', () => {
@@ -614,9 +656,9 @@ function bind() {
     if (k === 'flight' && !on) { const sv = S.cc.flightSaved, ov = S.cc.flightOverride;
       if (sv) { S.cc.wifi = ov.wifi ?? sv.wifi; S.cc.bt = ov.bt ?? sv.bt; } S.cc.flightSaved = null; S.cc.flightOverride = {}; msg = '飞行模式已关闭，Wi-Fi/蓝牙已恢复'; }
     if ((k === 'wifi' || k === 'bt') && S.cc.flight) S.cc.flightOverride[k] = on;
-    if (k === 'timer' && on) S.timerSec = 300;
+    if (k === 'timer') { if (on) startTimer(300); else stopTimer(); }
     if (k === 'rec' && on) { recStartedAt = Date.now(); msg = '屏幕录制已开始（模拟）'; }
-    if (k === 'rec' && !on) { const sec = recStartedAt ? Math.floor((Date.now() - recStartedAt) / 1000) : 0; recStartedAt = 0; msg = `录制已结束，共 ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}（模拟，未保存文件）`; }
+    if (k === 'rec' && !on) { const sec = recStartedAt ? Math.floor((Date.now() - recStartedAt) / 1000) : 0; recStartedAt = 0; announce('record:stopped', '录制已停止'); msg = `录制已结束，共 ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}（模拟，未保存文件）`; }
     if (k === 'focus') msg = on ? '专注模式已打开，通知已静默' : '专注模式已关闭';
     refreshIsland(); blip(settings.sound, 540); render(); toast(msg);
   }));
@@ -732,8 +774,11 @@ function bind() {
 }
 function unlock() { S.unlocked = true; blip(settings.sound, 880); go('home'); toast('已解锁'); }
 function togglePlay() {
+  syncMusicPos(); // 暂停前固化已播量
   if (!S.music.playing && S.music.pos >= TRACKS[S.music.track]!.dur) S.music.pos = 0; // 停在队尾时再播放从头
-  S.music.playing = !S.music.playing; refreshIsland(); blip(settings.sound, 600); render();
+  S.music.playing = !S.music.playing; reanchorMusic(); refreshIsland(); blip(settings.sound, 600);
+  announce(`music:${S.music.playing ? 'playing' : 'paused'}:${S.music.track}`, S.music.playing ? `正在播放 ${TRACKS[S.music.track]!.title}` : '音乐已暂停');
+  render();
 }
 
 function closeResetDialog() {
@@ -742,14 +787,14 @@ function closeResetDialog() {
 }
 function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏，逐项列清单必然漏
   ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute'].forEach(k => store.remove('phone18:' + k));
-  Object.assign(settings, { theme: 'light', speed: 1, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, sound: true });
+  Object.assign(settings, { theme: 'light', speed: 1, reduced: systemReduced(), reducedManual: false, sound: true });
   S.notifs = defaultNotifs(); S.notes = defaultNotes();
   S.gallery = { count: 12, favs: [1, 4], shots: 0, deleted: [], meta: {} }; galView = -1; galZoom = 1; galSel.clear(); galSelect = false;
   S.events = [{ id: 'e1', date: localISO(new Date()), title: '设计评审 15:00' }]; calMonth = new Date(); calSel = localISO(new Date());
   S.music = { track: 0, pos: 24, playing: false, repeat: 'all', shuffle: false }; shuffleHist = []; seeking = false;
   S.cc = { wifi: true, bt: true, flight: false, focus: false, torch: false, timer: false, rec: false, bright: 72, vol: 46, flightSaved: null, flightOverride: {} };
   S.weather = { city: '嘉兴', unit: 'C', offset: {}, updatedAt: 0, refreshCount: 0 }; S.recent = ['camera', 'music', 'settings', 'weather'];
-  S.islandMode = 'idle'; S.timerSec = 300; S.callSec = 0; recStartedAt = 0; camRec = { on: false, startedAt: 0 };
+  S.islandMode = 'idle'; S.timerSec = 300; S.callSec = 0; recStartedAt = 0; timerEndsAt = 0; callStartedAt = 0; musicAnchorAt = 0; camRec = { on: false, startedAt: 0 };
   S.homePage = 0; S.jiggle = false; S.overlay = ''; noteEdit = ''; noteDraft = { title: '', body: '' }; noteQuery = ''; calcState = freshCalc();
   browserTabs = freshTabs(); browserTab = 0; camMode = '照片'; camZoom = 1; camFront = false;
   go('home'); toast('已恢复初始数据');
@@ -872,19 +917,19 @@ function bindApps(root: HTMLElement) {
   seekEl?.addEventListener('change', () => {
     seeking = false; S.music.pos = Math.min(TRACKS[S.music.track]!.dur, Math.max(0, Number(seekEl.value)));
     if (S.music.pos >= TRACKS[S.music.track]!.dur && S.music.playing) onTrackEnd();
-    render();
+    reanchorMusic(); render();
   });
-  $$('[data-track]', root).forEach(b => b.addEventListener('click', () => { // 手动切歌优先于 repeat=one
+  $$('[data-track]', root).forEach(b => b.addEventListener('click', () => { syncMusicPos(); // 手动切歌优先于 repeat=one
     if (Number(b.dataset.track) > 0) { if (S.music.shuffle) shuffleNext(false); else { S.music.track = (S.music.track + 1) % TRACKS.length; S.music.pos = 0; } }
     else if (S.music.pos > 3) S.music.pos = 0; // pos>3 上一首=重播本首（恰好 3 切上一首）
     else if (S.music.shuffle && shuffleHist.length) { S.music.track = shuffleHist.pop()!; S.music.pos = 0; }
     else { S.music.track = (S.music.track - 1 + TRACKS.length) % TRACKS.length; S.music.pos = 0; }
-    render();
+    reanchorMusic(); render();
   }));
   $$('[data-pick-track]', root).forEach(b => b.addEventListener('click', () => {
     const i = Number(b.dataset.pickTrack);
     if (i === S.music.track) { togglePlay(); return; } // 点当前曲=播放/暂停，不重播
-    S.music.track = i; S.music.pos = 0; S.music.playing = true; shuffleHist = []; refreshIsland(); render();
+    S.music.track = i; S.music.pos = 0; S.music.playing = true; shuffleHist = []; reanchorMusic(); refreshIsland(); render();
   }));
   $('[data-repeat]', root)?.addEventListener('click', () => {
     S.music.repeat = S.music.repeat === 'all' ? 'one' : S.music.repeat === 'one' ? 'off' : 'all'; render();
@@ -1037,8 +1082,8 @@ function bindApps(root: HTMLElement) {
     mockCount++; const c = $('[data-mock-count]'); if (c) c.textContent = `已互动 ${mockCount} 次`;
     (e.currentTarget as HTMLElement).classList.add('pop'); blip(settings.sound, 760);
   });
-  $('[data-start-timer]', root)?.addEventListener('click', () => { S.cc.timer = true; S.timerSec = 300; refreshIsland(); render(); toast('计时器已开始，灵动岛显示倒计时'); });
-  $('[data-start-call]', root)?.addEventListener('click', () => { S.islandMode = 'call'; S.callSec = 0; render(); toast('模拟通话中（不拨打真实电话）'); });
+  $('[data-start-timer]', root)?.addEventListener('click', () => { startTimer(300); refreshIsland(); render(); toast('计时器已开始，灵动岛显示倒计时'); });
+  $('[data-start-call]', root)?.addEventListener('click', () => { requestIslandMode('call'); toast('模拟通话中（不拨打真实电话）'); });
 }
 
 export function init() {
@@ -1054,7 +1099,9 @@ export function init() {
   else if (route.screen === 'settings') { S.screen = 'app'; S.app = 'settings'; S.unlocked = true; }
   render();
   if (!store.persistent) later(400, () => toast('本地存储不可用，本次状态不会保留'));
-  watchFps(() => { if (!document.documentElement.classList.contains('eco')) { document.documentElement.classList.add('eco'); toast('已开启省电模式（低帧率）'); } });
+  watchFps(eco => { document.documentElement.classList.toggle('eco', eco); toast(eco ? '已开启省电模式（低帧率）' : '帧率恢复，已退出省电模式'); }); // eco 只降玻璃模糊，不覆盖手动 reduced
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tickOnce(); }); // 回前台立即按锚点追赶（只触发一次过期/播完）
+  matchMedia('(prefers-reduced-motion: reduce)').addEventListener?.('change', e => { if (!settings.reducedManual) { settings.reduced = e.matches; render(); } });
   addEventListener('hashchange', () => {
     const r = parseRoute(location.hash);
     const cur = routeHash({ screen: S.screen, app: S.app, params: {} });
