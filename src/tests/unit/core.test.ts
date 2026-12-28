@@ -53,3 +53,26 @@ describe('gestures/progress/notif/gallery logic', () => {
     expect(events.filter(e => e.date === '2026-12-29')).toHaveLength(2);
   });
 });
+
+import { localISO, isValidISODate, formatTemp, dayLabel } from '../../lib/datetime';
+describe('round6 datetime/temp', () => {
+  it('localISO uses local fields, not UTC', () => {
+    expect(localISO(new Date(2026, 11, 29, 0, 10))).toBe('2026-12-29');
+    expect(localISO(new Date(2027, 0, 1, 23, 59))).toBe('2027-01-01');
+  });
+  it('isValidISODate rejects normalized/illegal dates', () => {
+    expect(isValidISODate('2026-12-29')).toBe(true);
+    expect(isValidISODate('2025-13-40')).toBe(false);
+    expect(isValidISODate('2026-02-30')).toBe(false);
+    expect(isValidISODate(42)).toBe(false);
+  });
+  it('formatTemp converts once from celsius, no drift', () => {
+    expect(formatTemp(18, 'C')).toBe(18); expect(formatTemp(18, 'F')).toBe(64);
+    expect(formatTemp(-6, 'F')).toBe(21); expect(formatTemp(0, 'F')).toBe(32);
+  });
+  it('dayLabel by real date', () => {
+    expect(dayLabel(new Date(2026, 11, 29), '2026-12-29', '2026-12-30')).toBe('今天');
+    expect(dayLabel(new Date(2026, 11, 30), '2026-12-29', '2026-12-30')).toBe('明天');
+    expect(dayLabel(new Date(2026, 11, 31), '2026-12-29', '2026-12-30')).toBe('周四');
+  });
+});

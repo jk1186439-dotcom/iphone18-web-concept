@@ -10,6 +10,7 @@ import { toast } from './motion/toast';
 import { onSwipe, onLongPress } from './motion/gestures';
 import { progressPct } from './motion/progress';
 import { trapFocus } from './lib/a11y';
+import { localISO, isValidISODate, formatTemp, dayLabel } from './lib/datetime';
 
 type Theme = 'light' | 'dark' | 'glass' | 'oled';
 interface Settings { theme: Theme; speed: number; reduced: boolean; sound: boolean }
@@ -35,9 +36,9 @@ const S = {
   cc: loadJSON(store, 'phone18:control-center', { wifi: true, bt: true, flight: false, focus: false, torch: false, timer: false, rec: false, bright: 72, vol: 46, flightSaved: null as null | { wifi: boolean; bt: boolean }, flightOverride: {} as { wifi?: boolean; bt?: boolean } }),
   gallery: loadJSON(store, 'phone18:gallery', { count: 12, favs: [1, 4] as number[], shots: 0, deleted: [] as number[], meta: {} as Record<number, { zoom: number; front: boolean; mode: string }> }),
   notes: loadJSON<Note[]>(store, 'phone18:notes', defaultNotes()),
-  events: loadJSON<CalEvent[]>(store, 'phone18:calendar', [{ id: 'e1', date: new Date().toISOString().slice(0, 10), title: '设计评审 15:00' }]),
+  events: loadJSON<unknown>(store, 'phone18:calendar', [{ id: 'e1', date: localISO(new Date()), title: '设计评审 15:00' }]) as CalEvent[],
   music: loadJSON(store, 'phone18:music', { track: 0, pos: 24, playing: false, repeat: 'all' as 'off' | 'all' | 'one', shuffle: false }),
-  weatherCity: loadJSON(store, 'phone18:weather', { city: '嘉兴' }).city as string,
+  weather: loadJSON(store, 'phone18:weather', { city: '嘉兴', unit: 'C' as 'C' | 'F', offset: {} as Record<string, number>, updatedAt: 0, refreshCount: 0 }),
   recent: loadJSON<string[] | null>(store, 'phone18:recent', null) as unknown as string[], // 运行时可能为 null（首载种子），下方立即归一化
   timerSec: 300, callSec: 0,
 };
@@ -63,6 +64,18 @@ S.music.shuffle = S.music.shuffle === true;
 if (!Number.isInteger(S.music.track) || S.music.track < 0 || S.music.track >= TRACKS.length) { S.music.track = 0; S.music.pos = 0; }
 S.music.pos = Number.isFinite(S.music.pos) ? Math.min(TRACKS[S.music.track]!.dur, Math.max(0, S.music.pos)) : 0;
 S.music.playing = false; // 播放不跨会话恢复，避免幽灵播放（保留 track/pos/repeat/shuffle）
+// 天气校验：hasOwnProperty 防 __proto__/toString 等原型键被当城市；存储温度永远摄氏，unit 仅显示偏好
+if (!Object.prototype.hasOwnProperty.call(CITIES, S.weather.city)) S.weather.city = '嘉兴';
+if (S.weather.unit !== 'C' && S.weather.unit !== 'F') S.weather.unit = 'C';
+S.weather.offset = (S.weather.offset && typeof S.weather.offset === 'object' && !Array.isArray(S.weather.offset)) ? Object.fromEntries(Object.entries(S.weather.offset).filter(([k, v]) => Object.prototype.hasOwnProperty.call(CITIES, k) && Number.isFinite(v)).map(([k, v]) => [k, Math.max(-3, Math.min(3, Math.round(v as number)))])) : {};
+if (!Number.isFinite(S.weather.updatedAt) || S.weather.updatedAt < 0) S.weather.updatedAt = 0;
+if (!Number.isInteger(S.weather.refreshCount) || S.weather.refreshCount < 0) S.weather.refreshCount = 0;
+const getCity = () => CITIES[S.weather.city]!;
+const cityTempC = (city = S.weather.city) => CITIES[city]!.temp + (S.weather.offset[city] ?? 0);
+const fmtT = (celsius: number) => formatTemp(celsius, S.weather.unit);
+// 日程校验：逐条过滤（一条脏数据不清全部），非数组才整表回退；id 去重、空标题过滤
+S.events = Array.isArray(S.events) ? S.events.filter(e => e && typeof e.id === 'string' && e.id && isValidISODate(e.date) && typeof e.title === 'string' && e.title.trim()).filter((e, i, a) => a.findIndex(x => x.id === e.id) === i).map(e => ({ id: e.id, date: e.date, title: e.title.slice(0, 60) })) : []; // 重复 id 保留首条
+let lastToday = localISO(new Date());
 let recStartedAt = 0;
 let timers: number[] = []; let rafCleanup: (() => void) | null = null; let trapCleanup: (() => void) | null = null;
 let triggerSel = ''; let pendingFocus = false; let pendingRestore = false;
@@ -96,9 +109,9 @@ function persist() {
   saveJSON(store, 'phone18:settings', settings); saveJSON(store, 'phone18:notifications', S.notifs);
   saveJSON(store, 'phone18:control-center', S.cc); saveJSON(store, 'phone18:gallery', S.gallery);
   saveJSON(store, 'phone18:notes', S.notes); saveJSON(store, 'phone18:calendar', S.events);
-  saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:recent', S.recent); saveJSON(store, 'phone18:weather', { city: S.weatherCity });
+  saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:recent', S.recent); saveJSON(store, 'phone18:weather', S.weather);
   saveJSON(store, 'phone18:lastRoute', location.hash);
-  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent };
+  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events };
 }
 function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
@@ -141,7 +154,7 @@ function lockHTML() {
   return `<div class="view"><div class="wallpaper" id="wall"></div><div class="lock" data-testid="lock-screen">
     <div style="font-size:21px" aria-hidden="true">${S.unlocked ? '🔓' : '🔒'}</div>
     <div class="date">${todayStr()}</div><div class="clock" data-testid="lock-clock">${nowTime()}</div>
-    <div class="wx">${CITIES[S.weatherCity]!.icon} ${S.weatherCity} ${CITIES[S.weatherCity]!.temp}° · ${CITIES[S.weatherCity]!.cond}</div>
+    <div class="wx" data-testid="lock-weather">${getCity().icon} ${S.weather.city} ${fmtT(cityTempC())}°${S.weather.unit} · ${getCity().cond}</div>
     <div data-testid="lock-notifs">${S.cc.focus ? `<button class="notif glass rise" data-open-notifs data-testid="focus-summary" aria-label="专注模式，${S.notifs.length} 条通知已静默，打开通知中心查看"><span class="ic">🌙</span><span style="flex:1"><b>专注模式</b><span class="notif-body">${S.notifs.length} 条通知已静默，仍可在通知中心查看</span></span></button>` : S.notifs.slice(0, 3).map(n => `<button class="notif glass rise" data-open-notifs aria-label="通知 ${esc(n.title)}，打开通知中心">${notifInner(n)}</button>`).join('') || '<p class="muted" style="color:#fff">没有新通知</p>'}</div>
     <div class="lock-actions"><button class="round-btn glass ${S.cc.torch ? 'on' : ''}" data-lock-act="torch" aria-pressed="${S.cc.torch}" aria-label="手电筒${S.cc.torch ? '（已打开）' : ''}">🔦</button>
     <button class="round-btn glass" data-lock-act="camera" aria-label="打开相机">📷</button></div>
@@ -205,7 +218,7 @@ function islandExpandedHTML() {
 
 let camMode = '照片', camZoom = 1, camFront = false;
 let galView = -1, galZoom = 1, galSelect = false; const galSel = new Set<number>();
-let calMonth = new Date(); let calSel = new Date().toISOString().slice(0, 10);
+let calMonth = new Date(); let calSel = localISO(new Date());
 let calcState = { cur: '0', acc: null as number | null, op: '', fresh: true, hist: [] as string[] };
 let noteEdit = ''; let browserTab = 0; let browserHist = ['concept://home']; let browserIdx = 0;
 
@@ -271,28 +284,37 @@ function appHTML(id: string): string {
       <button data-shuffle data-testid="music-shuffle" aria-pressed="${S.music.shuffle}" aria-label="随机播放">🔀 随机${S.music.shuffle ? '开' : '关'}</button></div>
       <p class="muted" style="text-align:center;padding:14px 30px">${esc(t.lyric)}</p>
       <div class="card"><b>播放队列</b>${TRACKS.map((x, i) => { const cur = i === S.music.track; return `<button class="listrow" data-pick-track="${i}" ${cur ? 'aria-current="true"' : ''} aria-label="${esc(x.title)}，${esc(x.artist)}${cur ? (S.music.playing ? '，播放中，点按暂停' : '，已暂停，点按播放') : ''}">${cur ? (S.music.playing ? '▶' : '⏸') : '🎵'} ${esc(x.title)}${cur ? `<span class="muted">${S.music.playing ? '播放中' : '已暂停'}</span>` : ''}<span class="muted" style="margin-left:auto">${esc(x.artist)}</span></button>`; }).join('')}</div></div></div>`; }
-    case 'weather': { const w = CITIES[S.weatherCity]!; const parts = settings.reduced ? '' : Array.from({ length: w.kind === 'sun' ? 14 : 42 }, (_, i) =>
+    case 'weather': { const w = getCity(); const base = cityTempC(); const now = new Date();
+      const todayISO = localISO(now), tomorrowISO = localISO(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
+      const parts = settings.reduced ? '' : Array.from({ length: w.kind === 'sun' ? 14 : 42 }, (_, i) =>
       `<span class="particle" style="left:${(i * 37) % 100}%;animation-duration:${2.4 + (i % 5) * .5}s;animation-delay:${(i % 9) * .35}s;${w.kind === 'rain' ? 'height:13px;width:2px;border-radius:2px' : ''}"></span>`).join('');
+      const hourly = Array.from({ length: 8 }, (_, i) => { const d = new Date(now.getTime() + i * 3600000); const t = base + Math.round(Math.sin(i) * 3);
+        return `<div aria-label="${localISO(d) === todayISO ? '今天' : '明天'} ${d.getHours()} 时，${fmtT(t)} 度${S.weather.unit === 'F' ? '华氏' : '摄氏'}">${localISO(d) === todayISO ? '' : '明天<br>'}${d.getHours()}时<br><span style="font-size:19px">${w.icon}</span><br>${fmtT(t)}°</div>`; }).join('');
+      const daily = Array.from({ length: 7 }, (_, i) => { const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
+        return `<div class="rowline"><span>${dayLabel(d, todayISO, tomorrowISO)} <span class="muted">${d.getMonth() + 1}/${d.getDate()}</span></span><span>${w.icon}</span><span class="muted">${fmtT(base - 5 + (i % 3))}° — ${fmtT(base + 4 - (i % 2))}°${S.weather.unit}</span></div>`; }).join('');
       return `<div class="appview" data-testid="app-weather">${appHead('天气')}<div class="scroll">
-      <div class="seg" style="padding:0 16px">${Object.keys(CITIES).map(c => `<button data-city="${c}" aria-pressed="${S.weatherCity === c}">${c}</button>`).join('')}</div>
-      <div class="wx-hero">${parts}<div style="font-size:19px;font-weight:700">${S.weatherCity}</div>
-      <div class="wx-temp"><span data-temp>${w.temp}</span>°</div><div>${w.icon} ${w.cond} · 最高 ${w.temp + 4}° 最低 ${w.temp - 5}°</div>
-      <div class="hourly" style="margin-top:18px">${Array.from({ length: 8 }, (_, i) => `<div>${(new Date().getHours() + i) % 24}时<br><span style="font-size:19px">${w.icon}</span><br>${w.temp + Math.round(Math.sin(i) * 3)}°</div>`).join('')}</div></div>
-      <div class="card"><b>7 日预报</b>${['今天', '明天', '周三', '周四', '周五', '周六', '周日'].map((d, i) => `<div class="rowline"><span>${d}</span><span>${w.icon}</span><span class="muted">${w.temp - 5 + (i % 3)}° — ${w.temp + 4 - (i % 2)}°</span></div>`).join('')}</div>
-      <button class="primary" style="margin:0 16px 22px" data-wx-refresh>下拉刷新（点此模拟）</button></div></div>`; }
+      <div class="seg" style="padding:0 16px">${Object.keys(CITIES).map(c => `<button data-city="${c}" aria-pressed="${S.weather.city === c}">${c}</button>`).join('')}
+      ${(['C', 'F'] as const).map(u => `<button data-wx-unit="${u}" data-testid="wx-unit-${u}" aria-pressed="${S.weather.unit === u}" aria-label="${u === 'C' ? '摄氏度' : '华氏度'}">°${u}</button>`).join('')}</div>
+      <div class="wx-hero">${parts}<div style="font-size:19px;font-weight:700">${S.weather.city}</div>
+      <div class="wx-temp"><span data-temp>${fmtT(base)}</span>°${S.weather.unit}</div><div>${w.icon} ${w.cond} · 最高 ${fmtT(base + 4)}° 最低 ${fmtT(base - 5)}°</div>
+      <p class="muted" aria-live="polite" data-testid="wx-updated" style="margin:6px 0 0">${S.weather.updatedAt ? `更新于 ${new Date(S.weather.updatedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}（模拟）` : '模拟数据 · 尚未刷新'}</p>
+      <div class="hourly" style="margin-top:18px">${hourly}</div></div>
+      <div class="card"><b>7 日预报</b>${daily}</div>
+      <button class="primary" style="margin:0 16px 22px" data-wx-refresh>刷新天气（模拟）</button></div></div>`; }
     case 'calendar': { const y = calMonth.getFullYear(), m = calMonth.getMonth(); const first = new Date(y, m, 1).getDay(); const days = new Date(y, m + 1, 0).getDate();
-      const today = new Date().toISOString().slice(0, 10);
+      const today = localISO(new Date());
       const cells = [...Array(first).fill(0), ...Array.from({ length: days }, (_, i) => i + 1)];
       const dayEvents = S.events.filter(e => e.date === calSel);
       return `<div class="appview" data-testid="app-calendar">${appHead('日历', `<button class="iconbtn" data-cal-today aria-label="回到今天">◎</button>`)}
-      <div style="display:flex;justify-content:space-between;align-items:center;padding:0 18px"><button data-cal-nav="-1" aria-label="上个月">‹</button>
-      <b style="font-size:18px">${y} 年 ${m + 1} 月</b><button data-cal-nav="1" aria-label="下个月">›</button></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:0 18px"><button data-cal-nav="-1" aria-label="上个月" ${y <= 1970 && m === 0 ? 'disabled' : ''}>‹</button>
+      <b style="font-size:18px" aria-live="polite" data-testid="cal-month">${y} 年 ${m + 1} 月</b><button data-cal-nav="1" aria-label="下个月" ${y >= 2100 && m === 11 ? 'disabled' : ''}>›</button></div>
       <div class="cal-grid">${['日', '一', '二', '三', '四', '五', '六'].map(d => `<span class="dow">${d}</span>`).join('')}
       ${cells.map(d => { if (!d) return '<span></span>'; const ds = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-        return `<button data-cal-day="${ds}" class="${ds === today ? 'today' : ''} ${ds === calSel ? 'sel' : ''}" aria-label="${ds}">${d}${S.events.some(e => e.date === ds) ? '·' : ''}</button>`; }).join('')}</div>
+        const n = S.events.filter(e => e.date === ds).length;
+        return `<button data-cal-day="${ds}" class="${ds === today ? 'today' : ''} ${ds === calSel ? 'sel' : ''}" aria-pressed="${ds === calSel}" ${ds === today ? 'aria-current="date"' : ''} aria-label="${y} 年 ${m + 1} 月 ${d} 日${ds === today ? '，今天' : ''}${ds === calSel ? '，已选中' : ''}${n ? `，${n} 个日程` : ''}">${d}${n ? '<span aria-hidden="true">·</span>' : ''}</button>`; }).join('')}</div>
       <div class="card" style="margin-top:14px"><b>${calSel} 日程</b>
-      ${dayEvents.length ? dayEvents.map(e => `<div class="rowline"><span>📌 ${esc(e.title)}</span></div>`).join('') : '<p class="muted">暂无日程</p>'}
-      <div style="display:flex;gap:8px;margin-top:10px"><input class="field" data-event-input placeholder="新建事件…" aria-label="新建事件">
+      ${dayEvents.length ? dayEvents.map(e => `<div class="rowline"><span>📌 ${esc(e.title)}</span><button data-event-del="${e.id}" aria-label="删除日程「${esc(e.title)}」">✕</button></div>`).join('') : '<p class="muted">暂无日程</p>'}
+      <div style="display:flex;gap:8px;margin-top:10px"><input class="field" data-event-input maxlength="60" placeholder="新建事件…" aria-label="新建事件">
       <button class="primary" data-event-add data-testid="event-add">添加</button></div></div></div>`; }
     case 'calculator': return `<div class="appview" data-testid="app-calculator">${appHead('计算器')}
       <div class="calc-out" data-calc-out aria-live="polite">${esc(calcState.cur)}</div>
@@ -337,7 +359,7 @@ function selectorFor(el: Element | null): string {
   if (!el || el === document.body) return '';
   const d = (el as HTMLElement).dataset || {};
   if (d.testid) return `[data-testid="${d.testid}"]`;
-  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage']) {
+  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput']) {
     if (k in d) { const attr = 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); return d[k] ? `[${attr}="${d[k]}"]` : `[${attr}]`; }
   }
   const label = el.getAttribute('aria-label');
@@ -379,6 +401,8 @@ function render() {
 }
 function startLoops() {
   every(1000, () => {
+    const tISO = localISO(new Date());
+    if (tISO !== lastToday) { if (calSel === lastToday) calSel = tISO; lastToday = tISO; render(); return; } // 跨午夜：今天高亮/预报标签不回落过期
     $$('[data-clock]').forEach(e => e.textContent = nowTime());
     const lc = $('[data-testid=lock-clock]'); if (lc) lc.textContent = nowTime();
     if (S.music.playing && !seeking) { // 拖动进度期间 tick 不推进、不重建滑块
@@ -681,10 +705,10 @@ function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏�
   Object.assign(settings, { theme: 'light', speed: 1, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, sound: true });
   S.notifs = defaultNotifs(); S.notes = defaultNotes();
   S.gallery = { count: 12, favs: [1, 4], shots: 0, deleted: [], meta: {} }; galView = -1; galZoom = 1; galSel.clear(); galSelect = false;
-  S.events = [{ id: 'e1', date: new Date().toISOString().slice(0, 10), title: '设计评审 15:00' }];
+  S.events = [{ id: 'e1', date: localISO(new Date()), title: '设计评审 15:00' }]; calMonth = new Date(); calSel = localISO(new Date());
   S.music = { track: 0, pos: 24, playing: false, repeat: 'all', shuffle: false }; shuffleHist = []; seeking = false;
   S.cc = { wifi: true, bt: true, flight: false, focus: false, torch: false, timer: false, rec: false, bright: 72, vol: 46, flightSaved: null, flightOverride: {} };
-  S.weatherCity = '嘉兴'; S.recent = ['camera', 'music', 'settings', 'weather'];
+  S.weather = { city: '嘉兴', unit: 'C', offset: {}, updatedAt: 0, refreshCount: 0 }; S.recent = ['camera', 'music', 'settings', 'weather'];
   S.islandMode = 'idle'; S.timerSec = 300; S.callSec = 0; recStartedAt = 0; camRec = { on: false, startedAt: 0 };
   S.homePage = 0; S.jiggle = false; S.overlay = ''; noteEdit = ''; calcState = { cur: '0', acc: null, op: '', fresh: true, hist: [] };
   browserHist = ['concept://home']; browserIdx = 0; browserTab = 0; camMode = '照片'; camZoom = 1; camFront = false;
@@ -778,16 +802,33 @@ function bindApps(root: HTMLElement) {
     toast(S.music.shuffle ? '随机播放已开' : '随机播放已关');
   });
   // weather
-  $$('[data-city]', root).forEach(b => b.addEventListener('click', () => { S.weatherCity = b.dataset.city!; render(); toast('已切换到' + S.weatherCity); }));
-  $('[data-wx-refresh]', root)?.addEventListener('click', () => { render(); toast('天气已刷新（模拟）'); });
-  // calendar
-  $$('[data-cal-nav]', root).forEach(b => b.addEventListener('click', () => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + Number(b.dataset.calNav), 1); render(); }));
-  $('[data-cal-today]', root)?.addEventListener('click', () => { calMonth = new Date(); calSel = new Date().toISOString().slice(0, 10); render(); });
-  $$('[data-cal-day]', root).forEach(b => b.addEventListener('click', () => { calSel = b.dataset.calDay!; render(); }));
-  $('[data-event-add]', root)?.addEventListener('click', () => {
-    const inp = $<HTMLInputElement>('[data-event-input]')!; const v = inp.value.trim(); if (!v) { toast('先输入事件内容'); return; }
-    S.events.push({ id: uid(), date: calSel, title: v }); render(); toast('日程已添加');
+  $$('[data-city]', root).forEach(b => b.addEventListener('click', () => { const c = b.dataset.city!; if (!Object.prototype.hasOwnProperty.call(CITIES, c)) return; S.weather.city = c; render(); toast('已切换到' + c); }));
+  $$('[data-wx-unit]', root).forEach(b => b.addEventListener('click', () => { S.weather.unit = b.dataset.wxUnit as 'C' | 'F'; render(); toast(S.weather.unit === 'F' ? '已切换为华氏度' : '已切换为摄氏度'); }));
+  $('[data-wx-refresh]', root)?.addEventListener('click', () => {
+    S.weather.refreshCount++;
+    let h = 0; const seed = S.weather.city + ':' + S.weather.refreshCount;
+    for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    S.weather.offset[S.weather.city] = (h % 5) - 2; // 确定性漂移 ±2°（摄氏基准），按城市持久化，离开再回来不丢
+    S.weather.updatedAt = Date.now(); render(); toast('天气已刷新（模拟）');
   });
+  // calendar
+  $$('[data-cal-nav]', root).forEach(b => b.addEventListener('click', () => { const d = new Date(calMonth.getFullYear(), calMonth.getMonth() + Number(b.dataset.calNav), 1); if (d.getFullYear() < 1970 || d.getFullYear() > 2100) return; calMonth = d; render(); }));
+  $('[data-cal-today]', root)?.addEventListener('click', () => { calMonth = new Date(); calSel = localISO(new Date()); render(); });
+  $$('[data-cal-day]', root).forEach(b => b.addEventListener('click', () => { calSel = b.dataset.calDay!; render(); }));
+  const addEvent = () => {
+    const inp = $<HTMLInputElement>('[data-event-input]')!; const v = inp.value.trim().slice(0, 60); if (!v) { toast('先输入事件内容'); inp.focus(); return; }
+    S.events.push({ id: uid(), date: calSel, title: v }); render(); toast('日程已添加');
+    $<HTMLInputElement>('[data-event-input]')?.focus(); // re-render 后焦点回输入框，不掉 body
+  };
+  $('[data-event-add]', root)?.addEventListener('click', addEvent);
+  $<HTMLInputElement>('[data-event-input]', root)?.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addEvent(); } });
+  $$('[data-event-del]', root).forEach(b => b.addEventListener('click', () => {
+    const idx = S.events.findIndex(e => e.id === b.dataset.eventDel); if (idx < 0) return;
+    const [gone] = S.events.splice(idx, 1); render();
+    $<HTMLInputElement>('[data-event-input]')?.focus(); // 删除按钮已销毁，焦点落稳定锚点
+    let undone = false;
+    toast('日程已删除', { label: '撤销', fn: () => { if (undone || S.events.some(e => e.id === gone!.id)) return; undone = true; S.events.splice(Math.min(idx, S.events.length), 0, gone!); render(); } });
+  }));
   // calculator
   const calcPress = (k: string) => {
     const st = calcState;

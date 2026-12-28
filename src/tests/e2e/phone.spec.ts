@@ -523,3 +523,64 @@ test('round5: dirty storage healed, no ghost playback, reset dialog a11y + hard 
   expect(after.recent).toEqual(['camera', 'music', 'settings', 'weather']);
   expect(after.music).toMatchObject({ track: 0, pos: 24, playing: false, repeat: 'all', shuffle: false });
 });
+
+test('round6: weather unit/refresh persist, dirty city+events healed, forecast labels', async ({ page }) => {
+  await page.evaluate(() => {
+    localStorage.setItem('phone18:weather', JSON.stringify({ city: '__proto__', unit: 'X', offset: { '嘉兴': 99, '不存在': 1 }, updatedAt: 'bad', refreshCount: -1 }));
+    localStorage.setItem('phone18:calendar', JSON.stringify([
+      { id: 'ok1', date: '2026-12-29', title: '有效日程' }, { id: 'ok1', date: '2026-12-29', title: '重复id' },
+      { id: 'bad1', date: '2025-13-40', title: '非法日期' }, { id: 'bad2', date: '2026-12-29', title: '  ' }, null, 'junk',
+    ]));
+  });
+  await page.reload();
+  await expect(page.getByTestId('lock-weather')).toContainText('嘉兴'); // 脏城市回退，锁屏不崩
+  await unlock(page); await openApp(page, 'weather');
+  await expect(page.locator('[data-temp]')).toHaveText('21'); // offset 99 clamp 到 +3，18+3
+  await expect(page.getByTestId('app-weather')).toContainText('今天');
+  await expect(page.getByTestId('app-weather')).toContainText('明天');
+  await page.getByTestId('wx-unit-F').click();
+  await expect(page.locator('[data-temp]')).toHaveText('70'); // 21°C -> 70°F 显示层换算
+  await expect(page.getByTestId('wx-unit-F')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('wx-unit-C').click();
+  await expect(page.locator('[data-temp]')).toHaveText('21'); // 来回切无漂移
+  await page.locator('[data-wx-refresh]').click();
+  await expect(page.getByTestId('wx-updated')).toContainText('更新于');
+  const st = await page.evaluate(() => (window as any).__PHONE_STATE__);
+  expect(Math.abs(st.weather.offset['嘉兴'])).toBeLessThanOrEqual(2);
+  expect(st.weather.updatedAt).toBeGreaterThan(0);
+  expect(st.events).toHaveLength(1); // 脏条目过滤、重复 id 去重，有效条目保留
+  expect(st.events[0].title).toBe('有效日程');
+  await page.reload(); // 刷新漂移/更新时间持久化，离开再回来不丢
+  await expect(page.getByTestId('wx-updated')).toContainText('更新于');
+});
+
+test('round6: calendar today semantics, enter-add focus, delete+undo anchor, XSS escaped', async ({ page }) => {
+  await unlock(page); await openApp(page, 'calendar');
+  const todayISO = await page.evaluate(() => { const d = new Date(); const p = (n: number) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; });
+  const todayBtn = page.locator(`[data-cal-day="${todayISO}"]`);
+  await expect(todayBtn).toHaveAttribute('aria-current', 'date');
+  await expect(todayBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(todayBtn).toHaveAttribute('aria-label', /今天.*1 个日程/);
+  await expect(page.getByTestId('cal-month')).toHaveAttribute('aria-live', 'polite');
+  // 回车添加 + 焦点留输入框 + XSS 转义
+  await page.locator('[data-event-input]').fill('<img src=x onerror=alert(1)>');
+  await page.locator('[data-event-input]').press('Enter');
+  await expect(page.getByTestId('app-calendar')).toContainText('<img src=x onerror=alert(1)>');
+  expect(await page.locator('[data-event-input]').evaluate(e => document.activeElement === e)).toBe(true);
+  expect(await page.locator('.appview img').count()).toBe(0);
+  // 空标题不创建
+  await page.locator('[data-event-input]').press('Enter');
+  await expect(page.locator('[data-event-del]')).toHaveCount(2);
+  // 删第一条（默认日程）后撤销回原位，再删不被吞
+  await page.locator('[data-event-del]').first().click();
+  await expect(page.locator('[data-event-del]')).toHaveCount(1);
+  expect(await page.locator('[data-event-input]').evaluate(e => document.activeElement === e)).toBe(true); // 焦点不掉 body
+  await page.locator('.toast button').click();
+  await expect(page.locator('[data-event-del]')).toHaveCount(2);
+  const titles = await page.evaluate(() => (window as any).__PHONE_STATE__.events.map((e: any) => e.title));
+  expect(titles[0]).toContain('设计评审'); // 锚点恢复保序
+  // 切月 aria/标题更新，回到今天
+  await page.locator('[data-cal-nav="1"]').click();
+  await page.locator('[data-cal-today]').click();
+  await expect(page.locator(`[data-cal-day="${todayISO}"]`)).toHaveAttribute('aria-pressed', 'true');
+});
