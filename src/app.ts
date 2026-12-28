@@ -21,6 +21,7 @@ interface CalEvent { id: string; date: string; title: string }
 interface Msg { id: string; from: 'me' | 'them'; text: string; at: number }
 interface Thread { id: string; name: string; hue: number; unread: number; msgs: Msg[] }
 interface CallRec { id: string; number: string; at: number; dur: number }
+interface Alarm { id: string; time: string; label: string; enabled: boolean; lastFired: string }
 
 const store = createStorage();
 const systemReduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -58,6 +59,7 @@ const S = {
   recent: loadJSON<string[] | null>(store, 'phone18:recent', null) as unknown as string[], // 运行时可能为 null（首载种子），下方立即归一化
   threads: loadJSON<unknown>(store, 'phone18:messages', defaultThreads()) as Thread[],
   calls: loadJSON<unknown>(store, 'phone18:calls', []) as CallRec[],
+  alarms: loadJSON<unknown>(store, 'phone18:alarms', [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]) as Alarm[],
   timerSec: 300, callSec: 0,
 };
 const TRACKS = [
@@ -71,7 +73,7 @@ const CITIES: Record<string, { temp: number; cond: string; icon: string; kind: s
 };
 S.gallery.deleted ??= []; S.gallery.meta ??= {};
 S.recent = [...new Set((S.recent ?? ['camera', 'music', 'settings', 'weather']).filter(id => appById(id)))].slice(0, 6);
-S.cc.flightSaved ??= null; S.cc.flightOverride ??= {}; S.cc.rec = false; // 录制不跨会话恢复，避免幽灵录制
+S.cc.flightSaved ??= null; S.cc.flightOverride ??= {}; S.cc.rec = false; S.cc.timer = false; // 录制/计时不跨会话恢复，避免幽灵状态（计时锚点只存内存）
 // 载入校验（脏数据自愈：首次 render 的 persist 会写回合法值）
 if (!(['light', 'dark', 'glass', 'oled'] as string[]).includes(settings.theme)) settings.theme = 'light';
 if (![0.5, 1, 1.5].includes(settings.speed)) settings.speed = 1;
@@ -111,6 +113,13 @@ S.threads = Array.isArray(S.threads) ? S.threads.filter(t => t && typeof t.id ==
 S.calls = Array.isArray(S.calls) ? S.calls.filter(c => c && typeof c.id === 'string' && c.id && typeof c.number === 'string' && /^[0-9*#+]{1,20}$/.test(c.number))
   .filter((c, i, a) => a.findIndex(x => x.id === c.id) === i).slice(0, 30)
   .map(c => ({ id: c.id, number: c.number, at: Number.isFinite(c.at) && c.at >= 0 ? c.at : 0, dur: Number.isFinite(c.dur) && c.dur >= 0 ? Math.floor(c.dur) : 0 })) : [];
+// 闹钟校验：逐条过滤、HH:MM 合法、id 去重保首、label 截断、lastFired 日期键校验；载入时已过点标记今日已处理（不补旧闹钟）
+const ALARM_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+S.alarms = Array.isArray(S.alarms) ? S.alarms.filter(a => a && typeof a.id === 'string' && a.id && typeof a.time === 'string' && ALARM_TIME.test(a.time))
+  .filter((a, i, x) => x.findIndex(y => y.id === a.id) === i).slice(0, 20)
+  .map(a => ({ id: a.id, time: a.time, label: typeof a.label === 'string' ? a.label.slice(0, 30) : '', enabled: a.enabled === true, lastFired: isValidISODate(a.lastFired) ? a.lastFired : '' })) : [];
+{ const nowHM = new Date().toTimeString().slice(0, 5); const today = localISO(new Date());
+  S.alarms.forEach(a => { if (a.time < nowHM && a.lastFired !== today) a.lastFired = today; }); }
 const unreadTotal = () => S.threads.reduce((n, t) => n + t.unread, 0); // 未读单一真源：会话 unread，不与通知中心互串
 function noteWhen(n: Note): string {
   if (!n.updatedAt) return n.updated || '刚刚';
@@ -118,7 +127,24 @@ function noteWhen(n: Note): string {
   return localISO(d) === localISO(new Date()) ? hm : `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
 }
 let lastToday = localISO(new Date());
-let recStartedAt = 0; let timerEndsAt = 0; let callStartedAt = 0; let musicAnchorAt = 0; // 时间戳锚点：后台节流不漂移，tick 只推导显示/查过期
+let recStartedAt = 0; let timerEndsAt = 0;
+// 计时器单一真源：三态+锚点，cc.timer/灵动岛/时钟页全派生；只存内存，刷新不恢复
+let timerState = { status: 'idle' as 'idle' | 'running' | 'paused', endsAt: 0, remainingMs: 0 };
+let sw = { status: 'idle' as 'idle' | 'running' | 'paused', startedAt: 0, accumMs: 0, laps: [] as number[] }; // 秒表只内存、不上岛
+let alarmDraft = { time: '', label: '' };
+const WORLD = [{ name: '本地', tz: '' }, { name: '上海', tz: 'Asia/Shanghai' }, { name: '东京', tz: 'Asia/Tokyo' }, { name: '伦敦', tz: 'Europe/London' }, { name: '纽约', tz: 'America/New_York' }];
+const tzFmt = new Map<string, Intl.DateTimeFormat>(); // formatter 按时区缓存，tick 不重建
+function worldTime(tz: string): string {
+  if (!tz) return new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  try {
+    if (!tzFmt.has(tz)) tzFmt.set(tz, new Intl.DateTimeFormat('zh-CN', { timeZone: tz, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }));
+    return tzFmt.get(tz)!.format(new Date());
+  } catch { return '--:--:--'; }
+}
+const swElapsedMs = () => sw.accumMs + (sw.status === 'running' ? Math.max(0, Date.now() - sw.startedAt) : 0);
+const fmtSw = (ms: number) => { const t = Math.floor(ms / 100); return `${Math.floor(t / 600)}:${String(Math.floor(t / 10) % 60).padStart(2, '0')}.${t % 10}`; };
+const timerRemainSec = () => timerState.status === 'running' ? Math.max(0, Math.ceil((timerState.endsAt - Date.now()) / 1000))
+  : timerState.status === 'paused' ? Math.ceil(timerState.remainingMs / 1000) : S.timerSec; let callStartedAt = 0; let musicAnchorAt = 0; // 时间戳锚点：后台节流不漂移，tick 只推导显示/查过期
 let timers: number[] = []; let rafCleanup: (() => void) | null = null; let trapCleanup: (() => void) | null = null;
 let triggerSel = ''; let pendingFocus = false; let pendingRestore = false;
 const every = (ms: number, fn: () => void) => { const t = window.setInterval(fn, ms); timers.push(t); return t; };
@@ -165,7 +191,7 @@ function persist() {
   saveJSON(store, 'phone18:control-center', S.cc); saveJSON(store, 'phone18:gallery', S.gallery);
   saveJSON(store, 'phone18:notes', S.notes); saveJSON(store, 'phone18:calendar', S.events);
   saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:recent', S.recent); saveJSON(store, 'phone18:weather', S.weather);
-  saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls);
+  saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls); saveJSON(store, 'phone18:alarms', S.alarms);
   saveJSON(store, 'phone18:lastRoute', location.hash);
   (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta) };
 }
@@ -189,7 +215,7 @@ function islandLabel() {
   const t = TRACKS[S.music.track]!;
   switch (S.islandMode) {
     case 'music': return `<span class="disc"></span><span>${esc(t.title)}</span><span class="bars"><i style="height:8px"></i><i style="height:14px;animation-delay:.15s"></i><i style="height:10px;animation-delay:.3s"></i></span>`;
-    case 'timer': return `<span>⏱️</span><span data-testid="island-timer">${Math.floor(S.timerSec / 60)}:${String(S.timerSec % 60).padStart(2, '0')}</span>`;
+    case 'timer': return `<span>⏱️</span><span data-testid="island-timer">${timerState.status === 'paused' ? '已暂停 ' : ''}${Math.floor(S.timerSec / 60)}:${String(S.timerSec % 60).padStart(2, '0')}</span>`;
     case 'record': { const sec = recStartedAt ? Math.floor((Date.now() - recStartedAt) / 1000) : 0; return `<span style="color:#ff453a">●</span><span data-testid="island-rec">录制中 ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}</span>`; }
     case 'nav': return `<span>⬆️</span><span>300 米后右转</span>`;
     case 'call': return `<span>📞</span><span>通话 ${Math.floor(S.callSec / 60)}:${String(S.callSec % 60).padStart(2, '0')}</span>`;
@@ -235,7 +261,7 @@ function appHead(title: string, extra = '') {
 function overlayHTML() {
   if (S.overlay === 'control') {
     const t = (k: string, icon: string, label: string) => { const on = Boolean((S.cc as Record<string, unknown>)[k]);
-      const st = k === 'timer' ? (on ? '计时中' : '未运行') : k === 'rec' ? (on ? '录制中' : '未运行') : (on ? '开' : '关');
+      const st = k === 'timer' ? (timerState.status === 'paused' ? '已暂停' : on ? '计时中' : '未运行') : k === 'rec' ? (on ? '录制中' : '未运行') : (on ? '开' : '关');
       return `<button class="cc-tile" data-cc="${k}" aria-pressed="${on}" aria-label="${label}，${st}" data-testid="cc-${k}"><span class="g">${icon}</span>${label}<small data-cc-state>${st}</small></button>`; };
     return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-modal="true" aria-label="控制中心" data-testid="control-center">
       <h3 style="margin:2px 0 14px">控制中心</h3><div class="cc-grid">
@@ -509,13 +535,39 @@ function appHTML(id: string): string {
         ${S.calls.length ? S.calls.map(c => `<button class="listrow" data-call-fill="${esc(c.number)}" aria-label="最近通话 ${esc(c.number)}，${msgWhen(c.at)}，时长 ${fmtDur(c.dur)}，点按填回号码"><span>📞 ${esc(c.number)}</span><span class="muted" style="margin-left:auto">${msgWhen(c.at)} · ${fmtDur(c.dur)}</span></button>`).join('')
         : '<p class="muted">暂无通话记录</p>'}</div>
         <p class="muted" style="text-align:center">模拟拨号，不拨打真实电话 · 支持键盘输入</p></div></div>`; }
+    case 'clock': {
+      const remain = timerRemainSec();
+      const tStat = timerState.status === 'running' ? '计时中' : timerState.status === 'paused' ? '已暂停' : '未运行';
+      return `<div class="appview" data-testid="app-clock">${appHead('时钟')}<div class="scroll">
+      <div class="card"><b>世界时钟</b>${WORLD.map(w => `<div class="listrow"><span>${w.name}</span><span class="muted" style="margin-left:auto" data-world-clock="${w.tz || 'local'}">${worldTime(w.tz)}</span></div>`).join('')}</div>
+      <div class="card"><b>计时器</b> <span class="muted" data-testid="timer-status">${tStat}</span>
+        <div style="font-size:40px;text-align:center" data-timer-remain data-testid="timer-remain" aria-label="剩余 ${Math.floor(remain / 60)} 分 ${remain % 60} 秒">${fmtDur(remain)}</div>
+        <div class="seg" style="justify-content:center">${[60, 300, 600, 1500].map(sec => `<button data-timer-preset="${sec}" aria-label="${sec / 60} 分钟计时器">${sec / 60} 分钟</button>`).join('')}</div>
+        <div class="seg" style="justify-content:center;margin-top:8px">
+        ${timerState.status === 'running' ? '<button class="primary" data-timer-pause data-testid="timer-pause">暂停</button>' : ''}
+        ${timerState.status === 'paused' ? '<button class="primary" data-timer-resume data-testid="timer-resume">继续</button>' : ''}
+        ${timerState.status !== 'idle' ? '<button data-timer-cancel data-testid="timer-cancel">取消计时</button>' : ''}
+        </div><p class="muted">启动后灵动岛同步倒计时；暂停仍占岛显示已暂停，滑切离开灵动岛计时会取消。</p></div>
+      <div class="card"><b>秒表</b> <span class="muted">不持久化，不上灵动岛</span>
+        <div style="font-size:40px;text-align:center" data-sw-time data-testid="sw-time">${fmtSw(swElapsedMs())}</div>
+        <div class="seg" style="justify-content:center">
+        ${sw.status === 'running' ? '<button class="primary" data-sw-act="pause" data-testid="sw-pause">暂停</button><button data-sw-act="lap" data-testid="sw-lap">计次</button>' : `<button class="primary" data-sw-act="start" data-testid="sw-start">${sw.status === 'paused' ? '继续' : '开始'}</button>`}
+        ${sw.status !== 'idle' ? '<button data-sw-act="reset" data-testid="sw-reset">复位</button>' : ''}</div>
+        ${sw.laps.length ? `<div data-testid="sw-laps">${sw.laps.map((l, i) => `<div class="listrow"><span>计次 ${i + 1}</span><span class="muted" style="margin-left:auto">${fmtSw(l)}</span></div>`).join('')}</div>` : ''}</div>
+      <div class="card"><b>闹钟</b> <span class="muted" data-testid="alarm-summary">${S.alarms.filter(a => a.enabled).length} 个已开启 · 本地模拟</span>
+        ${S.alarms.length ? S.alarms.map(a => `<div class="listrow"><span><b>${a.time}</b> ${esc(a.label) || '闹钟'}</span>
+          <span style="margin-left:auto;display:flex;gap:8px;align-items:center"><button class="switch" role="switch" aria-checked="${a.enabled}" data-alarm-toggle="${a.id}" aria-label="闹钟 ${a.time} ${esc(a.label)}"></button>
+          <button data-alarm-del="${a.id}" aria-label="删除闹钟 ${a.time} ${esc(a.label)}">✕</button></span></div>`).join('') : '<p class="muted">暂无闹钟</p>'}
+        <div style="display:flex;gap:8px;margin-top:10px"><input class="field" type="time" data-alarm-time value="${esc(alarmDraft.time)}" aria-label="闹钟时间" style="flex:1">
+        <input class="field" data-alarm-label maxlength="30" value="${esc(alarmDraft.label)}" placeholder="标签" aria-label="闹钟标签" style="flex:1">
+        <button class="primary" data-alarm-add data-testid="alarm-add">添加</button></div></div>
+      </div></div>`; }
     default: { const a = appById(id); if (!a) return `<div class="appview">${appHead('应用')}<div class="empty">应用不存在</div></div>`;
       return `<div class="appview" data-testid="app-${id}">${appHead(a.name)}<div class="scroll">
       <div class="card spot" style="text-align:center;padding:30px 18px"><div style="font-size:56px">${a.icon}</div>
       <b style="font-size:20px">${a.name}（概念占位）</b><p class="muted">这是概念模拟的占位应用，不提供真实服务。</p>
       <button class="primary" data-mock-act data-testid="mock-act">点我试试</button>
       <p class="muted" data-mock-count>已互动 0 次</p></div>
-      ${id === 'clock' ? `<div class="card"><b>计时器</b><p class="muted">启动后灵动岛显示倒计时。</p><button class="primary" data-start-timer>开始 5 分钟计时</button></div>` : ''}
       </div></div>`; }
   }
 }
@@ -524,7 +576,7 @@ function selectorFor(el: Element | null): string {
   if (!el || el === document.body) return '';
   const d = (el as HTMLElement).dataset || {};
   if (d.testid) return `[data-testid="${d.testid}"]`;
-  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill']) {
+  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill','timerPreset','swAct','alarmToggle','alarmDel']) {
     if (k in d) { const attr = 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); return d[k] ? `[${attr}="${d[k]}"]` : `[${attr}]`; }
   }
   const label = el.getAttribute('aria-label');
@@ -567,8 +619,19 @@ function render() {
   if (pendingToast) { const m = pendingToast; pendingToast = ''; toast(m); }
   if (focusSel && document.activeElement === document.body && !pendingFocus && !pendingRestore) $(focusSel)?.focus();
 }
-function startTimer(sec = 300) { S.cc.timer = true; S.timerSec = sec; timerEndsAt = Date.now() + sec * 1000; }
-function stopTimer() { S.cc.timer = false; timerEndsAt = 0; }
+function startTimer(sec = 300) { timerState = { status: 'running', endsAt: Date.now() + sec * 1000, remainingMs: 0 }; timerEndsAt = timerState.endsAt; S.cc.timer = true; S.timerSec = sec; }
+function stopTimer() { timerState = { status: 'idle', endsAt: 0, remainingMs: 0 }; timerEndsAt = 0; S.cc.timer = false; }
+function pauseTimer() { if (timerState.status !== 'running') return; timerState = { status: 'paused', endsAt: 0, remainingMs: Math.max(0, timerState.endsAt - Date.now()) }; timerEndsAt = 0; S.timerSec = Math.ceil(timerState.remainingMs / 1000); announce('timer:paused', '计时器已暂停'); }
+function resumeTimer() { if (timerState.status !== 'paused') return; timerState = { status: 'running', endsAt: Date.now() + timerState.remainingMs, remainingMs: 0 }; timerEndsAt = timerState.endsAt; announce('timer:resumed', '计时器继续'); }
+function checkAlarms() { // 到点/后台过点补触发一次；lastFired 日期键持久化去重，多闹钟合并一条
+  const now = new Date(); const hm = now.toTimeString().slice(0, 5); const today = localISO(now);
+  const due = S.alarms.filter(a => a.enabled && a.time <= hm && a.lastFired !== today);
+  if (!due.length) return;
+  due.forEach(a => { a.lastFired = today; }); persist();
+  const text = due.map(a => `${a.time} ${a.label || '闹钟'}`).join('、');
+  announce('alarm:' + today + ':' + due.map(a => a.id).join(','), `闹钟响了：${text}`);
+  toast(`⏰ 闹钟：${text}`); blip(settings.sound, 880);
+}
 function syncMusicPos() { // 锚点为真源：pos 由 anchorPos+elapsed 推导，墙钟回拨 clamp 非负
   if (S.music.playing && musicAnchorAt) { const t = TRACKS[S.music.track]!; S.music.pos = Math.min(t.dur, S.music.pos + Math.max(0, (Date.now() - musicAnchorAt) / 1000)); musicAnchorAt = Date.now(); }
 }
@@ -577,6 +640,8 @@ function tickOnce() { // 1s interval 与 visibilitychange 回前台共用；过�
   const tISO = localISO(new Date());
   if (tISO !== lastToday) { if (calSel === lastToday) calSel = tISO; lastToday = tISO; render(); return; }
   $$('[data-clock]').forEach(e => e.textContent = nowTime());
+  $$('[data-world-clock]').forEach(e => { const tz = (e as HTMLElement).dataset.worldClock!; e.textContent = worldTime(tz === 'local' ? '' : tz); }); // 只改文本节点，不整页 render 抢焦点
+  checkAlarms();
   const lc = $('[data-testid=lock-clock]'); if (lc) lc.textContent = nowTime();
   if (S.music.playing && !seeking) {
     syncMusicPos(); const t = TRACKS[S.music.track]!;
@@ -594,6 +659,7 @@ function tickOnce() { // 1s interval 与 visibilitychange 回前台共用；过�
     const remain = Math.ceil((timerEndsAt - Date.now()) / 1000);
     if (remain <= 0) { stopTimer(); S.timerSec = 0; refreshIsland(); announce('timer:done', '计时器时间到'); render(); toast('计时器时间到'); return; }
     S.timerSec = remain; const e = $('[data-testid=island-timer]'); if (e) e.textContent = fmtDur(remain);
+    const tr = $('[data-timer-remain]'); if (tr) tr.textContent = fmtDur(remain);
   }
   if (callMeta && callStartedAt) { S.callSec = Math.max(0, Math.floor((Date.now() - callStartedAt) / 1000));
     const isl = $('[data-island]'); if (isl && S.islandMode === 'call' && S.overlay !== 'island') isl.innerHTML = islandLabel();
@@ -601,6 +667,7 @@ function tickOnce() { // 1s interval 与 visibilitychange 回前台共用；过�
 }
 function startLoops() {
   every(1000, tickOnce);
+  every(100, () => { const e = $('[data-sw-time]'); if (e && sw.status === 'running') e.textContent = fmtSw(swElapsedMs()); });
   const canvas = $<HTMLCanvasElement>('#cam-canvas');
   if (canvas) {
     const ctx = canvas.getContext('2d')!; let t0 = performance.now(); let raf = 0; let dead = false;
@@ -901,9 +968,9 @@ function closeResetDialog() {
   (resetTriggerSel ? $(resetTriggerSel) : null)?.focus(); // 触发按钮重建后按选择器重查
 }
 function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏，逐项列清单必然漏
-  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls'].forEach(k => store.remove('phone18:' + k));
+  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls', 'alarms'].forEach(k => store.remove('phone18:' + k));
   pendingReplies.forEach(h => clearTimeout(h)); pendingReplies.clear(); // reset 后旧回复不复活
-  S.threads = defaultThreads(); S.calls = []; msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
+  S.threads = defaultThreads(); S.calls = []; S.alarms = [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]; sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] }; alarmDraft = { time: '', label: '' }; stopTimer(); msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
   Object.assign(settings, { theme: 'light', speed: 1, reduced: systemReduced(), reducedManual: false, sound: true });
   S.notifs = defaultNotifs(); S.notes = defaultNotes();
   S.gallery = { count: 12, favs: [1, 4], shots: 0, deleted: [], meta: {} }; galView = -1; galZoom = 1; galSel.clear(); galSelect = false;
@@ -1199,7 +1266,49 @@ function bindApps(root: HTMLElement) {
     mockCount++; const c = $('[data-mock-count]'); if (c) c.textContent = `已互动 ${mockCount} 次`;
     (e.currentTarget as HTMLElement).classList.add('pop'); blip(settings.sound, 760);
   });
-  $('[data-start-timer]', root)?.addEventListener('click', () => { startTimer(300); refreshIsland(); render(); toast('计时器已开始，灵动岛显示倒计时'); });
+  // clock
+  $$('[data-timer-preset]', root).forEach(b => b.addEventListener('click', () => {
+    const sec = Number(b.dataset.timerPreset); const replacing = timerState.status !== 'idle';
+    startTimer(sec); refreshIsland(); render();
+    toast(replacing ? `计时器已替换为 ${sec / 60} 分钟` : `计时器已开始（${sec / 60} 分钟），灵动岛显示倒计时`);
+  }));
+  $('[data-timer-pause]', root)?.addEventListener('click', () => { pauseTimer(); render(); toast('计时器已暂停'); });
+  $('[data-timer-resume]', root)?.addEventListener('click', () => { resumeTimer(); refreshIsland(); render(); toast('计时器继续'); });
+  $('[data-timer-cancel]', root)?.addEventListener('click', () => { stopTimer(); refreshIsland(); render(); toast('计时器已取消'); });
+  $$('[data-sw-act]', root).forEach(b => b.addEventListener('click', () => {
+    const act = b.dataset.swAct;
+    if (act === 'start') { sw.status = 'running'; sw.startedAt = Date.now(); }
+    else if (act === 'pause') { sw.accumMs = swElapsedMs(); sw.status = 'paused'; }
+    else if (act === 'lap' && sw.status === 'running') { sw.laps = [...sw.laps, swElapsedMs()].slice(-20); announce('sw:lap:' + sw.laps.length, `计次 ${sw.laps.length}，${fmtSw(sw.laps[sw.laps.length - 1]!)}`); }
+    else if (act === 'reset') sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] };
+    render();
+  }));
+  const alarmTime = $<HTMLInputElement>('[data-alarm-time]', root);
+  const alarmLabel = $<HTMLInputElement>('[data-alarm-label]', root);
+  alarmTime?.addEventListener('input', () => { alarmDraft.time = alarmTime.value; });
+  alarmLabel?.addEventListener('input', () => { alarmDraft.label = alarmLabel.value; });
+  $('[data-alarm-add]', root)?.addEventListener('click', () => {
+    const time = alarmDraft.time; const label = alarmDraft.label.trim().slice(0, 30);
+    if (!ALARM_TIME.test(time)) { toast('请先选择闹钟时间'); alarmTime?.focus(); return; }
+    if (S.alarms.length >= 20) { toast('闹钟已达 20 个上限'); return; }
+    const nowHM = new Date().toTimeString().slice(0, 5);
+    S.alarms = [...S.alarms, { id: uid(), time, label, enabled: true, lastFired: time < nowHM ? localISO(new Date()) : '' }].sort((a, b) => a.time.localeCompare(b.time));
+    alarmDraft = { time: '', label: '' }; render();
+    toast(time < nowHM ? `闹钟已添加（${time} 今天已过，明天响）` : `闹钟已添加（${time}）`);
+  });
+  $$('[data-alarm-toggle]', root).forEach(b => b.addEventListener('click', () => {
+    const a = S.alarms.find(x => x.id === b.dataset.alarmToggle); if (!a) return;
+    a.enabled = !a.enabled; render(); toast(`闹钟 ${a.time} 已${a.enabled ? '开启' : '关闭'}`);
+  }));
+  $$('[data-alarm-del]', root).forEach(b => b.addEventListener('click', () => {
+    const idx = S.alarms.findIndex(x => x.id === b.dataset.alarmDel); if (idx < 0) return;
+    const [gone] = S.alarms.splice(idx, 1); render();
+    let undone = false;
+    toast(`已删除闹钟 ${gone!.time}`, { label: '撤销', fn: () => {
+      if (undone || S.alarms.some(x => x.id === gone!.id)) return; undone = true;
+      S.alarms = [...S.alarms, gone!].sort((a, b2) => a.time.localeCompare(b2.time)); render();
+    } });
+  }));
   // messages
   $$('[data-msg-thread]', root).forEach(b => b.addEventListener('click', () => {
     const t = S.threads.find(x => x.id === b.dataset.msgThread); if (!t) return;

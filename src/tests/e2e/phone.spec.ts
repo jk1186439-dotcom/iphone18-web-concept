@@ -825,3 +825,72 @@ test('round9 phone: keypad/keyboard, call island+duration, end+recent, flight re
   await expect(page.getByTestId('call-number')).toHaveCount(0); // 未进入通话
   await expect(page.locator('.toast')).toContainText('飞行模式');
 });
+
+test('round10 clock: world clock, timer preset/pause/resume/cancel, stopwatch lap', async ({ page }) => {
+  await unlock(page); await page.locator('[data-home-page="1"]').click(); await page.getByTestId('app-clock').click();
+  await expect(page.getByTestId('app-clock')).toBeVisible();
+  await expect(page.locator('[data-world-clock]')).toHaveCount(5);
+  await expect(page.locator('[data-world-clock="Asia/Shanghai"]')).toHaveText(/\d{2}:\d{2}:\d{2}/);
+  await page.locator('[data-timer-preset="60"]').click();
+  await expect(page.getByTestId('timer-status')).toHaveText('计时中');
+  await expect(page.getByTestId('island-timer')).toHaveText(/^(0:5\d|1:00)$/);
+  await page.getByTestId('timer-pause').click();
+  await expect(page.getByTestId('timer-status')).toHaveText('已暂停');
+  await expect(page.getByTestId('island-timer')).toContainText('已暂停');
+  const paused = await page.getByTestId('timer-remain').textContent();
+  await page.waitForTimeout(1300);
+  await expect(page.getByTestId('timer-remain')).toHaveText(paused!); // 暂停剩余固化不流逝
+  await page.getByTestId('timer-resume').click();
+  await expect(page.getByTestId('timer-status')).toHaveText('计时中');
+  await page.locator('[data-timer-preset="300"]').click(); // 运行中替换
+  await expect(page.getByTestId('timer-remain')).toHaveText(/^(4:5\d|5:00)$/);
+  await page.getByTestId('timer-cancel').click();
+  await expect(page.getByTestId('timer-status')).toHaveText('未运行');
+  await expect(page.getByTestId('island-timer')).toHaveCount(0);
+  // 秒表
+  await page.getByTestId('sw-start').click();
+  await page.waitForTimeout(650);
+  await page.getByTestId('sw-lap').click();
+  await expect(page.getByTestId('sw-laps')).toContainText('计次 1');
+  await page.getByTestId('sw-pause').click();
+  const swPaused = await page.getByTestId('sw-time').textContent();
+  await page.waitForTimeout(450);
+  await expect(page.getByTestId('sw-time')).toHaveText(swPaused!);
+  await page.getByTestId('sw-reset').click();
+  await expect(page.getByTestId('sw-time')).toHaveText('0:00.0');
+  await page.reload(); // 秒表/计时不跨会话幽灵恢复
+  await expect(page.getByTestId('app-clock')).toBeVisible();
+  await expect(page.getByTestId('timer-status')).toHaveText('未运行');
+  await expect(page.getByTestId('sw-time')).toHaveText('0:00.0');
+});
+
+test('round10 alarms: add/toggle/delete-undo, dirty healing, past alarm not fired', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('phone18:alarms', JSON.stringify([
+    { id: 'x1', time: '25:00', label: '坏时间', enabled: true },
+    { id: 'x2', time: '08:00', label: '<b>晨练</b>', enabled: true, lastFired: 'bad' },
+    { id: 'x2', time: '09:00', label: '重复id', enabled: true },
+    'junk',
+  ])));
+  await page.reload(); await unlock(page); await page.locator('[data-home-page="1"]').click(); await page.getByTestId('app-clock').click();
+  await expect(page.getByTestId('alarm-summary')).toContainText('1 个已开启'); // 脏条目过滤、重复保首
+  await expect(page.locator('[data-alarm-toggle]')).toHaveCount(1);
+  await expect(page.getByTestId('app-clock')).not.toContainText('坏时间');
+  // 添加已过时间闹钟：标记今日已处理，不立即触发
+  await page.locator('[data-alarm-time]').fill('00:01');
+  await page.locator('[data-alarm-label]').fill('过去闹钟');
+  await page.getByTestId('alarm-add').click();
+  await expect(page.locator('[data-alarm-toggle]')).toHaveCount(2);
+  await page.waitForTimeout(1300);
+  await expect(page.locator('.toast')).not.toContainText('⏰');
+  // 开关 + 删除撤销
+  const tog = page.locator('[data-alarm-toggle]').first();
+  await tog.click();
+  await expect(page.locator('[data-alarm-toggle]').first()).toHaveAttribute('aria-checked', 'false');
+  await page.locator('[data-alarm-del]').first().click();
+  await expect(page.locator('[data-alarm-toggle]')).toHaveCount(1);
+  await page.locator('.toast button').click();
+  await expect(page.locator('[data-alarm-toggle]')).toHaveCount(2);
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('phone18:alarms')!));
+  expect(stored).toHaveLength(2);
+  expect(stored.every((a: { lastFired: string }) => typeof a.lastFired === 'string')).toBe(true);
+});
