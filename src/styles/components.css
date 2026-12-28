@@ -14,13 +14,14 @@
 /* home */
 .home{position:relative;z-index:2;height:100%;display:flex;flex-direction:column;padding:14px 18px 44px}
 .searchpill{align-self:center;color:#fff;border-radius:999px;padding:5px 14px;font-size:12px;min-height:30px}
-.pages{flex:1;overflow:hidden;position:relative}
+.pages{flex:1;overflow:hidden;position:relative;touch-action:pan-y}
+.jiggle-done{position:absolute;top:52px;right:18px;z-index:5;color:#fff;border-radius:999px;padding:6px 16px;font-weight:700;min-height:34px}
 .page{position:absolute;inset:0;display:grid;grid-template-columns:repeat(4,1fr);align-content:start;gap:20px 8px;padding-top:14px;transition:transform .5s var(--spring),opacity .4s}
 .appicon{display:flex;flex-direction:column;align-items:center;gap:5px;color:#fff;font-size:11.5px;font-weight:600;text-shadow:0 1px 5px rgba(0,0,0,.45);position:relative;padding:2px 0}
 .appicon .tile{width:60px;height:60px;border-radius:16px;display:grid;place-items:center;font-size:29px;box-shadow:0 8px 18px rgba(0,0,0,.25),inset 0 1px 0 rgba(255,255,255,.5);position:relative;overflow:hidden}
 .appicon .badge{position:absolute;top:-5px;right:calc(50% - 36px);background:#ff3b30;color:#fff;border-radius:999px;font-size:11px;padding:1px 6px;z-index:2}
 .jiggle .tile{animation:jiggle .28s ease-in-out infinite}
-.dots{display:flex;gap:7px;justify-content:center;padding:8px}.dots i{width:7px;height:7px;border-radius:50%;background:rgba(255,255,255,.45)}.dots i.on{background:#fff}
+.dots{display:flex;gap:2px;justify-content:center;padding:2px}.dots button{padding:10px 6px;display:grid;place-items:center;min-height:30px}.dots i{width:7px;height:7px;border-radius:50%;background:rgba(255,255,255,.45)}.dots i.on{background:#fff}
 .dock{border-radius:30px;display:grid;grid-template-columns:repeat(4,1fr);padding:11px 8px 5px}
 /* app generic */
 .appview{padding-top:54px;background:var(--surface);color:var(--text);height:100%;display:flex;flex-direction:column;position:relative}
@@ -87,7 +88,7 @@ input[type=range]{width:100%;accent-color:var(--accent);height:44px}
 /* switcher */
 .switcher{position:absolute;inset:0;z-index:92;padding:84px 0 60px;background:rgba(10,12,18,.42);backdrop-filter:blur(14px)}
 .cards{display:flex;gap:16px;overflow-x:auto;padding:10px 34px;scrollbar-width:none;height:100%;align-items:center}
-.taskcard{flex:0 0 66%;height:82%;border-radius:34px;background:var(--surface);color:var(--text);padding:20px;text-align:left;box-shadow:var(--shadow);transition:transform .45s var(--spring);display:flex;flex-direction:column;gap:10px}
+.taskcard{touch-action:pan-x;flex:0 0 66%;height:82%;border-radius:34px;background:var(--surface);color:var(--text);padding:20px;text-align:left;box-shadow:var(--shadow);transition:transform .45s var(--spring);display:flex;flex-direction:column;gap:10px}
 .taskcard .tile{width:56px;height:56px;border-radius:15px;display:grid;place-items:center;font-size:27px;color:#fff}
 .empty{text-align:center;color:var(--muted);padding:44px 24px;line-height:1.7}
 .modal-wrap{position:absolute;inset:0;z-index:120;background:rgba(8,10,16,.45);display:grid;place-items:center;padding:22px}

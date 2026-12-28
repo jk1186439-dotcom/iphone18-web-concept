@@ -38,7 +38,7 @@ const S = {
   events: loadJSON<CalEvent[]>(store, 'phone18:calendar', [{ id: 'e1', date: new Date().toISOString().slice(0, 10), title: '设计评审 15:00' }]),
   music: loadJSON(store, 'phone18:music', { track: 0, pos: 24, playing: false }),
   weatherCity: loadJSON(store, 'phone18:weather', { city: '嘉兴' }).city as string,
-  recent: ['camera', 'music', 'settings', 'weather'] as string[],
+  recent: loadJSON<string[] | null>(store, 'phone18:recent', null) as unknown as string[], // 运行时可能为 null（首载种子），下方立即归一化
   timerSec: 300, callSec: 0,
 };
 const TRACKS = [
@@ -49,6 +49,7 @@ const CITIES: Record<string, { temp: number; cond: string; icon: string; kind: s
   '上饶': { temp: 20, cond: '晴', icon: '☀️', kind: 'sun' }, '哈尔滨': { temp: -6, cond: '小雪', icon: '🌨️', kind: 'snow' },
 };
 S.gallery.deleted ??= []; S.gallery.meta ??= {};
+S.recent = [...new Set((S.recent ?? ['camera', 'music', 'settings', 'weather']).filter(id => appById(id)))].slice(0, 6);
 S.cc.flightSaved ??= null; S.cc.flightOverride ??= {}; S.cc.rec = false; // 录制不跨会话恢复，避免幽灵录制
 let recStartedAt = 0;
 let timers: number[] = []; let rafCleanup: (() => void) | null = null; let trapCleanup: (() => void) | null = null;
@@ -62,6 +63,7 @@ const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;
 const nowTime = () => new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 const todayStr = () => new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' });
 function galVisible(): number[] { const total = S.gallery.count + S.gallery.shots; const del = new Set(S.gallery.deleted); return Array.from({ length: total }, (_, i) => i).filter(i => !del.has(i)); }
+let suppressClickUntil = 0;
 let camRec = { on: false, startedAt: 0 }; let lastShotAt = 0; let pendingToast = '';
 function fmtDur(sec: number) { return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; }
 function stopCamRec(): string { // 幂等；录制态只存内存，刷新不恢复（防幽灵录制）
@@ -82,7 +84,7 @@ function persist() {
   saveJSON(store, 'phone18:settings', settings); saveJSON(store, 'phone18:notifications', S.notifs);
   saveJSON(store, 'phone18:control-center', S.cc); saveJSON(store, 'phone18:gallery', S.gallery);
   saveJSON(store, 'phone18:notes', S.notes); saveJSON(store, 'phone18:calendar', S.events);
-  saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:weather', { city: S.weatherCity });
+  saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:recent', S.recent); saveJSON(store, 'phone18:weather', { city: S.weatherCity });
   saveJSON(store, 'phone18:lastRoute', location.hash);
   (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent };
 }
@@ -92,6 +94,7 @@ function applySettings() {
   document.documentElement.classList.toggle('reduced', settings.reduced);
 }
 function go(screen: string, app = '') {
+  S.jiggle = false;
   S.screen = screen; S.app = app; S.overlay = '';
   if (screen !== 'lock') S.unlocked = true;
   if (app && !S.recent.includes(app)) S.recent.unshift(app);
@@ -133,15 +136,16 @@ function lockHTML() {
     <button class="unlock-hint" data-unlock data-testid="unlock">向上滑动解锁 ⌃</button></div></div>`;
 }
 function homeHTML() {
-  const pages = [0, 1].map(p => `<div class="page" style="transform:translateX(${(p - S.homePage) * 105}%);opacity:${p === S.homePage ? 1 : 0};pointer-events:${p === S.homePage ? 'auto' : 'none'}">
-    ${APPS.filter(a => a.page === p).map((a, i) => `<button class="appicon rise" style="animation-delay:${i * 35}ms" data-app="${a.id}" data-testid="app-${a.id}" aria-label="打开${a.name}">
+  const pages = [0, 1].map(p => `<div class="page" data-page="${p}" ${p === S.homePage ? '' : 'inert'} style="transform:translateX(${(p - S.homePage) * 105}%);opacity:${p === S.homePage ? 1 : 0};pointer-events:${p === S.homePage ? 'auto' : 'none'}">
+    ${APPS.filter(a => a.page === p).map((a, i) => `<button class="appicon rise" style="animation-delay:${i * 35}ms" data-app="${a.id}" data-testid="app-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}`}">
       ${a.id === 'messages' && S.notifs.length ? `<span class="badge pop">${S.notifs.length}</span>` : ''}${tile(a.hue, a.icon)}<span>${a.name}</span></button>`).join('')}</div>`).join('');
   const dock = APPS.filter(a => a.dock);
   return `<div class="view"><div class="wallpaper"></div><div class="home ${S.jiggle ? 'jiggle' : ''}" data-testid="home-screen">
+    ${S.jiggle ? '<button class="jiggle-done glass" data-jiggle-done data-testid="jiggle-done">完成</button>' : ''}
     <div class="pages" id="pages">${pages}</div>
     <button class="searchpill glass" data-search>🔍 搜索</button>
-    <div class="dots" aria-hidden="true"><i class="${S.homePage === 0 ? 'on' : ''}"></i><i class="${S.homePage === 1 ? 'on' : ''}"></i></div>
-    <div class="dock glass">${dock.map(a => `<button class="appicon" data-app="${a.id}" data-testid="dock-${a.id}" aria-label="打开${a.name}">${tile(a.hue, a.icon)}</button>`).join('')}</div>
+    <div class="dots" role="group" aria-label="主屏页面">${[0, 1].map(p => `<button data-home-page="${p}" aria-label="第 ${p + 1} 页" ${p === S.homePage ? 'aria-current="page"' : ''}><i class="${p === S.homePage ? 'on' : ''}"></i></button>`).join('')}</div>
+    <div class="dock glass">${dock.map(a => `<button class="appicon" data-app="${a.id}" data-testid="dock-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}`}">${tile(a.hue, a.icon)}</button>`).join('')}</div>
   </div></div>`;
 }
 function appHead(title: string, extra = '') {
@@ -171,7 +175,7 @@ function overlayHTML() {
   if (S.overlay === 'switcher') return `<div class="switcher" role="dialog" aria-modal="true" aria-label="多任务" data-testid="app-switcher"><div class="cards">
     ${S.recent.map(id => { const a = appById(id)!; return `<div class="taskcard spot" data-task="${id}">${tile(a.hue, a.icon)}<b style="font-size:21px">${a.name}</b>
       <p class="muted">上滑关闭 · 点击恢复</p><button class="primary" data-resume="${id}">恢复 ${a.name}</button>
-      <button data-close-task="${id}" aria-label="关闭${a.name}">上滑关闭 ✕</button></div>`; }).join('') || '<div class="empty" style="color:#fff">没有最近应用</div>'}</div></div>`;
+      <button data-close-task="${id}" aria-label="关闭${a.name}">关闭 ✕</button></div>`; }).join('') || '<div class="empty" style="color:#fff">没有最近应用<br><button class="primary" data-switcher-home style="margin-top:14px">回主屏</button></div>'}</div></div>`;
   if (S.overlay === 'search') return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-modal="true" aria-label="搜索" data-testid="search-sheet">
     <input class="field" data-search-input placeholder="搜索应用…" aria-label="搜索应用"><div data-search-results style="margin-top:10px">
     ${APPS.slice(0, 6).map(a => `<button class="listrow" data-app="${a.id}">${a.icon} ${a.name}</button>`).join('')}</div></div>`;
@@ -317,7 +321,7 @@ function selectorFor(el: Element | null): string {
   if (!el || el === document.body) return '';
   const d = (el as HTMLElement).dataset || {};
   if (d.testid) return `[data-testid="${d.testid}"]`;
-  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','task','resume','closeTask']) {
+  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','task','resume','closeTask','homePage']) {
     if (k in d) { const attr = 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); return d[k] ? `[${attr}="${d[k]}"]` : `[${attr}]`; }
   }
   const label = el.getAttribute('aria-label');
@@ -325,6 +329,7 @@ function selectorFor(el: Element | null): string {
   return '';
 }
 function render() {
+  if (S.jiggle && (S.screen !== 'home' || S.overlay)) S.jiggle = false;
   if (camRec.on && !(S.screen === 'app' && S.app === 'camera' && !S.overlay)) pendingToast = stopCamRec();
   const focusSel = selectorFor(document.activeElement);
   cleanup(); applySettings();
@@ -417,6 +422,27 @@ function refreshIsland() { // 优先级：录制 > 计时器 > 音乐(播放中)
   else if (S.cc.timer) S.islandMode = 'timer';
   else if (S.islandMode === 'record' || S.islandMode === 'timer') S.islandMode = S.music.playing ? 'music' : 'idle';
 }
+function setHomePage(p: number) {
+  const next = Math.min(1, Math.max(0, p)); if (next === S.homePage) return;
+  const ae = document.activeElement as HTMLElement | null;
+  const focusInPages = Boolean(ae?.closest?.('#pages'));
+  S.homePage = next; render();
+  if (focusInPages) $(`[data-home-page="${next}"]`)?.focus(); // 焦点不留在已 inert 的离页里
+}
+function closeTask(id: string) { // 上滑/按钮单一出口；撤销按锚点恢复、幂等、不重复插入
+  const idx = S.recent.indexOf(id); if (idx < 0) return;
+  const anchorId = idx > 0 ? S.recent[idx - 1]! : null;
+  S.recent = S.recent.filter(x => x !== id);
+  if (S.screen === 'app' && S.app === id) { S.screen = 'home'; S.app = ''; } // 关掉当前App，底层回主屏
+  render();
+  let undone = false;
+  toast(`已关闭${appById(id)?.name ?? ''}`, { label: '撤销', fn: () => {
+    if (undone || S.recent.includes(id)) return; undone = true;
+    const at = anchorId ? S.recent.indexOf(anchorId) : -1;
+    if (at >= 0) S.recent.splice(at + 1, 0, id); else S.recent.unshift(id);
+    S.recent = S.recent.slice(0, 6); render();
+  } });
+}
 function bind() {
   const root = document.getElementById('app')!;
   $$('[data-theme]', root).forEach(b => b.addEventListener('click', () => { settings.theme = b.dataset.theme as Theme; blip(settings.sound); render(); toast('主题已切换'); }));
@@ -426,10 +452,13 @@ function bind() {
     toast(k === 'reduced' ? (settings.reduced ? '已减少动态效果' : '动态效果已开启') : (settings.sound ? '音效已开启' : '音效已关闭'));
   }));
   $$('[data-app]', root).forEach(b => {
-    b.addEventListener('click', () => { if (S.jiggle) { S.jiggle = false; render(); return; } openApp(b.dataset.app!); });
-    onLongPress(b, () => { if (S.screen === 'home') { S.jiggle = true; render(); toast('编辑模式：点任意图标退出'); } });
+    b.addEventListener('click', () => { if (Date.now() < suppressClickUntil) return; if (S.jiggle) { S.jiggle = false; render(); return; } openApp(b.dataset.app!); });
+    b.addEventListener('contextmenu', e => { if (S.screen === 'home') e.preventDefault(); });
+    onLongPress(b, () => { if (S.screen === 'home' && !S.jiggle) { suppressClickUntil = Date.now() + 450; S.jiggle = true; render(); $('[data-jiggle-done]')?.focus(); toast('编辑模式：点「完成」退出'); } });
   });
   $$('[data-home]', root).forEach(b => b.addEventListener('click', () => go('home')));
+  $('[data-jiggle-done]', root)?.addEventListener('click', () => { S.jiggle = false; render(); });
+  $$('[data-home-page]', root).forEach(b => b.addEventListener('click', () => setHomePage(Number(b.dataset.homePage))));
   $('[data-go-lock]', root)?.addEventListener('click', () => { S.unlocked = false; go('lock'); });
   $('[data-go-home]', root)?.addEventListener('click', () => go('home'));
   $('[data-open-switcher]', root)?.addEventListener('click', () => setOverlay('switcher'));
@@ -440,23 +469,25 @@ function bind() {
     else { S.cc.torch = !S.cc.torch; render(); toast(S.cc.torch ? '手电筒已打开（模拟）' : '手电筒已关闭'); }
   }));
   const screen = $('#screen', root)!;
-  onSwipe(screen, d => {
+  onSwipe(screen, (d, e) => {
+    if (!screen.isConnected) return; // 子元素处理中 re-render 后旧节点仍在冒泡路径，rect 为 0 会误判边缘手势
+    if ((e.target as HTMLElement).closest?.('[data-task]')) return;
     if (S.overlay) { if (d === 'up') setOverlay(''); return; }
     if (S.screen === 'lock' && d === 'up') unlock();
-    else if (S.screen === 'home' && d === 'left') { S.homePage = Math.min(1, S.homePage + 1); render(); }
-    else if (S.screen === 'home' && d === 'right') { S.homePage = Math.max(0, S.homePage - 1); render(); }
     else if (S.screen === 'app' && S.app === 'gallery' && galView >= 0 && (d === 'right' || d === 'left')) { const vis = galVisible(); const p = vis.indexOf(galView); const np = Math.min(vis.length - 1, Math.max(0, p + (d === 'left' ? 1 : -1))); if (vis[np] !== undefined) galView = vis[np]!; render(); }
   });
   let downY = 0, downT = 0;
   screen.addEventListener('pointerdown', e => { downY = e.clientY; downT = Date.now(); });
   screen.addEventListener('pointerup', e => {
+    if (!screen.isConnected || !downT) return; // downT=0：本轮绑定未见 pointerdown（手势中途 re-render），不得以 0 为起点误判边缘手势
+    downT = 0;
     const r = screen.getBoundingClientRect(); const relY = e.clientY - r.top; const relX = (e.clientX - r.left) / r.width;
     if (downY - r.top < 56 && e.clientY - downY > 56 && !S.overlay) setOverlay(relX < .42 ? 'notifs' : 'control');
     if (r.bottom - downY < 44 && downY - e.clientY > 56) { if (Date.now() - downT > 380) setOverlay('switcher'); else go('home'); }
   });
   const bar = $('[data-homebar]', root)!;
-  bar.addEventListener('click', () => { if (S.screen !== 'lock') go('home'); else unlock(); });
-  onLongPress(bar, () => setOverlay('switcher'), 420);
+  bar.addEventListener('click', () => { if (Date.now() < suppressClickUntil) return; if (S.screen !== 'lock') go('home'); else unlock(); });
+  onLongPress(bar, () => { suppressClickUntil = Date.now() + 450; setOverlay('switcher'); }, 420);
   $$('[data-zone]', root).forEach(b => b.addEventListener('click', () => {
     const z = b.dataset.zone; if (z === 'notifs') setOverlay('notifs'); else if (z === 'control') setOverlay('control'); else setOverlay('island');
   }));
@@ -517,10 +548,61 @@ function bind() {
     };
     card.addEventListener('pointerup', end); card.addEventListener('pointercancel', end);
   });
+  // home paging drag-follow: 位移直改 style 不经状态，松手才提交切页
+  const pagesEl = $('#pages', root);
+  if (pagesEl && S.screen === 'home' && !S.overlay) {
+    let sx = 0, sy = 0, dx = 0, active = false, dragging = false, lastX = 0, lastT = 0, vel = 0;
+    const pageEls = $$('.page', pagesEl);
+    const applyDrag = () => { const w = pagesEl.clientWidth || 1;
+      pageEls.forEach((el, p) => { el.style.transition = 'none';
+        el.style.transform = `translateX(calc(${(p - S.homePage) * 105}% + ${dx}px))`;
+        el.style.opacity = String(p === S.homePage ? 1 : Math.min(1, Math.abs(dx) / w * 1.4)); }); };
+    const restorePages = () => { pageEls.forEach((el, p) => { el.style.transition = '';
+      el.style.transform = `translateX(${(p - S.homePage) * 105}%)`; el.style.opacity = p === S.homePage ? '1' : '0'; }); };
+    pagesEl.addEventListener('pointerdown', e => { if (!e.isPrimary) return; sx = lastX = e.clientX; sy = e.clientY; dx = 0; vel = 0; lastT = performance.now(); active = true; dragging = false; });
+    pagesEl.addEventListener('pointermove', e => {
+      if (!active) return; const mx = e.clientX - sx, my = e.clientY - sy;
+      if (!dragging) { if (Math.abs(mx) < 8 || Math.abs(mx) <= Math.abs(my)) return; dragging = true; try { pagesEl.setPointerCapture(e.pointerId); } catch { /* noop */ } }
+      const now = performance.now(); if (now > lastT) vel = (e.clientX - lastX) / (now - lastT);
+      lastX = e.clientX; lastT = now;
+      dx = mx; if ((S.homePage === 0 && dx > 0) || (S.homePage === 1 && dx < 0)) dx *= 0.35; // 边缘橡皮筋
+      applyDrag();
+    });
+    const endDrag = (cancelled: boolean) => {
+      if (!active) return; active = false;
+      if (!dragging) return; dragging = false;
+      suppressClickUntil = Date.now() + 250;
+      if (cancelled) { restorePages(); return; }
+      const target = (dx < -56 || (dx < -36 && vel < -0.5)) ? S.homePage + 1 : (dx > 56 || (dx > 36 && vel > 0.5)) ? S.homePage - 1 : S.homePage; // 速度判定须有最小位移，防小拖误判甩动
+      if (target !== S.homePage && target >= 0 && target <= 1) setHomePage(target); else restorePages();
+    };
+    pagesEl.addEventListener('pointerup', () => endDrag(false));
+    pagesEl.addEventListener('pointercancel', () => endDrag(true));
+  }
   // switcher
-  $$('[data-resume]', root).forEach(b => b.addEventListener('click', () => openApp(b.dataset.resume!)));
-  $$('[data-close-task]', root).forEach(b => b.addEventListener('click', () => { S.recent = S.recent.filter(x => x !== b.dataset.closeTask); render(); toast('应用已关闭'); }));
-  $$('[data-task]', root).forEach(c => onSwipe(c, d => { if (d === 'up') { S.recent = S.recent.filter(x => x !== c.dataset.task); render(); } }));
+  $$('[data-resume]', root).forEach(b => b.addEventListener('click', () => { if (Date.now() < suppressClickUntil) return; openApp(b.dataset.resume!); }));
+  $$('[data-close-task]', root).forEach(b => b.addEventListener('click', () => closeTask(b.dataset.closeTask!)));
+  $('[data-switcher-home]', root)?.addEventListener('click', () => { S.overlay = ''; go('home'); });
+  $$('[data-task]', root).forEach(card => { // 上滑跟手，阈值/速度关闭，统一走 closeTask
+    let sx = 0, sy = 0, dy = 0, active = false, dragging = false, lastY = 0, lastT = 0, vel = 0;
+    card.addEventListener('pointerdown', e => { if ((e.target as HTMLElement).closest('button')) return; sx = e.clientX; sy = lastY = e.clientY; dy = 0; vel = 0; lastT = performance.now(); active = true; dragging = false; });
+    card.addEventListener('pointermove', e => {
+      if (!active) return; const mx = e.clientX - sx, my = e.clientY - sy;
+      if (!dragging) { if (my > -8 || Math.abs(my) <= Math.abs(mx)) return; dragging = true; try { card.setPointerCapture(e.pointerId); } catch { /* noop */ } }
+      const now = performance.now(); if (now > lastT) vel = (e.clientY - lastY) / (now - lastT);
+      lastY = e.clientY; lastT = now; dy = Math.min(0, my);
+      card.style.transition = 'none'; card.style.transform = `translateY(${dy}px)`;
+      card.style.opacity = String(Math.max(.3, 1 + dy / 260));
+    });
+    const end = (cancelled: boolean) => {
+      if (!active) return; active = false; if (!dragging) return; dragging = false;
+      suppressClickUntil = Date.now() + 250;
+      if (!cancelled && (dy < -90 || (dy < -40 && vel < -0.6))) closeTask(card.dataset.task!);
+      else { card.style.transition = ''; card.style.transform = ''; card.style.opacity = ''; }
+    };
+    card.addEventListener('pointerup', () => end(false));
+    card.addEventListener('pointercancel', () => end(true));
+  });
   // search
   $('[data-search]', root)?.addEventListener('click', () => { setOverlay('search'); later(60, () => $<HTMLInputElement>('[data-search-input]')?.focus()); });
   $<HTMLInputElement>('[data-search-input]', root)?.addEventListener('input', e => {
@@ -729,6 +811,12 @@ export function init() {
     if (S.overlay) { if (e.key === 'Escape') setOverlay(''); return; }
     const ae = document.activeElement as HTMLElement | null;
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
+    if (S.screen === 'home') {
+      if (e.key === 'Escape' && S.jiggle) { S.jiggle = false; render(); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); setHomePage(S.homePage - 1); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); setHomePage(S.homePage + 1); }
+      return;
+    }
     if (S.screen === 'app' && S.app === 'gallery' && galView >= 0) {
       const vis = galVisible(); const p = vis.indexOf(galView);
       if (e.key === 'Escape') { galView = -1; render(); }

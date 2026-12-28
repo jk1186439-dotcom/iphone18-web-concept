@@ -367,3 +367,81 @@ test('round3: gallery delete/undo, multi-select actions, viewer bounds+keyboard'
   await page.reload();
   await expect(page.getByTestId('app-gallery')).toContainText('11 张');
 });
+
+test('round4: home inert/dots/keyboard/drag-follow+jiggle done/Esc', async ({ page }) => {
+  await unlock(page);
+  // 离页 inert 不可聚焦，页码点可点+aria-current
+  await expect(page.locator('[data-page="1"]')).toHaveAttribute('inert', '');
+  await expect(page.locator('[data-home-page="0"]')).toHaveAttribute('aria-current', 'page');
+  await page.locator('[data-home-page="1"]').click();
+  await expect(page.locator('[data-page="0"]')).toHaveAttribute('inert', '');
+  await expect(page.locator('[data-home-page="1"]')).toHaveAttribute('aria-current', 'page');
+  // 键盘切页；浮层打开时箭头不切页
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.locator('[data-home-page="0"]')).toHaveAttribute('aria-current', 'page');
+  await page.locator('[data-open-switcher]').click();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-home-page="0"]')).toHaveAttribute('aria-current', 'page');
+  // 小拖回弹不切页且不误开 App；大拖切页，抑制 click 后正常点击可开
+  const box = await page.locator('#pages').boundingBox();
+  await page.mouse.move(box!.x + 200, box!.y + 120); await page.mouse.down();
+  await page.mouse.move(box!.x + 170, box!.y + 120, { steps: 5 }); await page.mouse.up();
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  await expect(page.locator('[data-home-page="0"]')).toHaveAttribute('aria-current', 'page');
+  await page.mouse.move(box!.x + box!.width * 0.8, box!.y + 120); await page.mouse.down();
+  await page.mouse.move(box!.x + box!.width * 0.2, box!.y + 120, { steps: 10 }); await page.mouse.up();
+  await expect(page.locator('[data-home-page="1"]')).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByTestId('home-screen')).toBeVisible(); // 拖后 click 被抑制
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForTimeout(650); // 等切页动画结束再量图标坐标
+  // 长按进编辑：完成按钮+编辑态 label+Esc 退出
+  const icon = await page.getByTestId('app-camera').boundingBox();
+  await page.mouse.move(icon!.x + icon!.width / 2, icon!.y + icon!.height / 2);
+  await page.mouse.down(); await page.waitForTimeout(650); await page.mouse.up();
+  await expect(page.getByTestId('jiggle-done')).toBeVisible();
+  await expect(page.getByTestId('app-camera')).toHaveAttribute('aria-label', /编辑模式/);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('jiggle-done')).toHaveCount(0);
+  await expect(page.getByTestId('app-camera')).toHaveAttribute('aria-label', '打开相机');
+  // 长按后移动超容差不进编辑（拖拽赢）
+  await page.mouse.move(icon!.x + icon!.width / 2, icon!.y + icon!.height / 2);
+  await page.mouse.down(); await page.mouse.move(icon!.x + 90, icon!.y + icon!.height / 2, { steps: 6 });
+  await page.waitForTimeout(600); await page.mouse.up();
+  await expect(page.getByTestId('jiggle-done')).toHaveCount(0);
+});
+
+test('round4: switcher swipe-close+undo anchor, close current, empty home, recent persist', async ({ page }) => {
+  await unlock(page); await openApp(page, 'camera');
+  await page.locator('[data-open-switcher]').click();
+  await expect(page.getByTestId('app-switcher')).toBeVisible();
+  // 上滑跟手关闭 music（非首卡），撤销按锚点恢复原序
+  const card = await page.locator('[data-task="music"]').boundingBox();
+  await page.mouse.move(card!.x + 60, card!.y + 160); await page.mouse.down();
+  await page.mouse.move(card!.x + 60, card!.y + 20, { steps: 8 }); await page.mouse.up();
+  await expect(page.locator('[data-task="music"]')).toHaveCount(0);
+  await page.locator('.toast button').click();
+  const order = await page.$$eval('[data-task]', els => els.map(e => (e as HTMLElement).dataset.task));
+  expect(order).toEqual(['camera', 'music', 'settings', 'weather']);
+  // 关掉当前所在 App -> Esc 回主屏而非已关 App
+  await page.locator('[data-close-task="camera"]').click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  // recent 持久化 + 非法 id 过滤/去重
+  await page.reload(); // 路由恢复到相机，recent 应已持久化
+  await expect(page.getByTestId('app-camera')).toBeVisible();
+  await page.locator('[data-open-switcher]').click();
+  await expect(page.locator('[data-task="camera"]')).toHaveCount(0);
+  await expect(page.locator('[data-task="music"]')).toHaveCount(1);
+  await page.evaluate(() => localStorage.setItem('phone18:recent', JSON.stringify(['bogus', 'music', 'music', 'weather'])));
+  await page.reload();
+  await page.locator('[data-open-switcher]').click();
+  const order2 = await page.$$eval('[data-task]', els => els.map(e => (e as HTMLElement).dataset.task));
+  expect(order2).toEqual(['music', 'weather']);
+  // 全部关闭 -> 空状态回主屏
+  await page.locator('[data-close-task="music"]').click();
+  await page.locator('[data-close-task="weather"]').click();
+  await page.locator('[data-switcher-home]').click();
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  await expect(page.getByTestId('app-switcher')).toHaveCount(0);
+});
