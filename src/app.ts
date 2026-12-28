@@ -33,7 +33,7 @@ const S = {
   homePage: 0, jiggle: false, islandMode: 'idle' as 'idle' | 'music' | 'timer' | 'record' | 'nav' | 'call',
   notifs: loadJSON<Notif[]>(store, 'phone18:notifications', defaultNotifs()),
   cc: loadJSON(store, 'phone18:control-center', { wifi: true, bt: true, flight: false, focus: false, torch: false, timer: false, rec: false, bright: 72, vol: 46, flightSaved: null as null | { wifi: boolean; bt: boolean }, flightOverride: {} as { wifi?: boolean; bt?: boolean } }),
-  gallery: loadJSON(store, 'phone18:gallery', { count: 12, favs: [1, 4] as number[], shots: 0 }),
+  gallery: loadJSON(store, 'phone18:gallery', { count: 12, favs: [1, 4] as number[], shots: 0, deleted: [] as number[], meta: {} as Record<number, { zoom: number; front: boolean; mode: string }> }),
   notes: loadJSON<Note[]>(store, 'phone18:notes', defaultNotes()),
   events: loadJSON<CalEvent[]>(store, 'phone18:calendar', [{ id: 'e1', date: new Date().toISOString().slice(0, 10), title: '设计评审 15:00' }]),
   music: loadJSON(store, 'phone18:music', { track: 0, pos: 24, playing: false }),
@@ -48,6 +48,7 @@ const CITIES: Record<string, { temp: number; cond: string; icon: string; kind: s
   '嘉兴': { temp: 18, cond: '晴间多云', icon: '⛅', kind: 'sun' }, '杭州': { temp: 16, cond: '小雨', icon: '🌧️', kind: 'rain' },
   '上饶': { temp: 20, cond: '晴', icon: '☀️', kind: 'sun' }, '哈尔滨': { temp: -6, cond: '小雪', icon: '🌨️', kind: 'snow' },
 };
+S.gallery.deleted ??= []; S.gallery.meta ??= {};
 S.cc.flightSaved ??= null; S.cc.flightOverride ??= {}; S.cc.rec = false; // 录制不跨会话恢复，避免幽灵录制
 let recStartedAt = 0;
 let timers: number[] = []; let rafCleanup: (() => void) | null = null; let trapCleanup: (() => void) | null = null;
@@ -60,13 +61,30 @@ const $$ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = docu
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
 const nowTime = () => new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 const todayStr = () => new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' });
+function galVisible(): number[] { const total = S.gallery.count + S.gallery.shots; const del = new Set(S.gallery.deleted); return Array.from({ length: total }, (_, i) => i).filter(i => !del.has(i)); }
+let camRec = { on: false, startedAt: 0 }; let lastShotAt = 0; let pendingToast = '';
+function fmtDur(sec: number) { return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; }
+function stopCamRec(): string { // 幂等；录制态只存内存，刷新不恢复（防幽灵录制）
+  if (!camRec.on) return '';
+  const sec = Math.floor((Date.now() - camRec.startedAt) / 1000); camRec = { on: false, startedAt: 0 };
+  if (sec < 1) return '录制过短，未保存';
+  const idx = S.gallery.count + S.gallery.shots; S.gallery.shots++;
+  S.gallery.meta[idx] = { zoom: camZoom, front: camFront, mode: '视频' }; persist();
+  return `视频已保存到相册（模拟，时长 ${fmtDur(sec)}）`;
+}
+function deletePhotos(ids: number[]) { // 撤销只移除本次 addedIds，不整数组覆盖（防吞掉后续删除）
+  const added = ids.filter(i => !S.gallery.deleted.includes(i)); if (!added.length) return;
+  S.gallery.deleted = [...S.gallery.deleted, ...added]; render();
+  let undone = false;
+  toast(`已删除 ${added.length} 张（模拟）`, { label: '撤销', fn: () => { if (undone) return; undone = true; S.gallery.deleted = S.gallery.deleted.filter(i => !added.includes(i)); render(); } });
+}
 function persist() {
   saveJSON(store, 'phone18:settings', settings); saveJSON(store, 'phone18:notifications', S.notifs);
   saveJSON(store, 'phone18:control-center', S.cc); saveJSON(store, 'phone18:gallery', S.gallery);
   saveJSON(store, 'phone18:notes', S.notes); saveJSON(store, 'phone18:calendar', S.events);
   saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:weather', { city: S.weatherCity });
   saveJSON(store, 'phone18:lastRoute', location.hash);
-  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: S.gallery.count + S.gallery.shots, music: S.music, recent: S.recent };
+  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent };
 }
 function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
@@ -177,25 +195,40 @@ let noteEdit = ''; let browserTab = 0; let browserHist = ['concept://home']; let
 
 function appHTML(id: string): string {
   switch (id) {
-    case 'camera': return `<div class="appview" data-testid="app-camera">${appHead('相机', `<button class="iconbtn" data-cam-flip aria-label="切换前后摄">🔄</button>`)}
-      <div class="viewfinder"><canvas id="cam-canvas" width="520" height="690" aria-label="模拟取景框"></canvas><div class="flash" id="cam-flash"></div>
-      <span class="glass" style="position:absolute;top:12px;left:12px;border-radius:999px;padding:5px 11px;font-size:12px">${camFront ? '前置' : '后置'} · ${camZoom}x · ${camMode}</span></div>
-      <div class="seg" style="justify-content:center">${['照片', '视频', '人像'].map(m => `<button data-cam-mode="${m}" aria-pressed="${camMode === m}">${m}</button>`).join('')}
+    case 'camera': { const vis = galVisible(); const latest = vis[vis.length - 1];
+      const shutterLabel = camMode === '视频' ? (camRec.on ? '停止录制' : '开始录制') : '拍照';
+      return `<div class="appview" data-testid="app-camera">${appHead('相机', `<button class="iconbtn" data-cam-flip aria-label="切换前后摄" ${camRec.on ? 'disabled' : ''}>🔄</button>`)}
+      <div class="viewfinder"><canvas id="cam-canvas" width="520" height="690" role="img" aria-label="模拟取景框"></canvas>
+      ${camMode === '人像' ? '<div class="portrait-ring" aria-hidden="true"></div>' : ''}<div class="flash" id="cam-flash"></div>
+      <span class="glass" style="position:absolute;top:12px;left:12px;border-radius:999px;padding:5px 11px;font-size:12px">${camFront ? '前置' : '后置'} · ${camZoom}x · ${camMode}</span>
+      ${camRec.on ? `<span class="glass" data-testid="cam-rec" style="position:absolute;top:12px;right:12px;border-radius:999px;padding:5px 11px;font-size:12px;color:#ff453a">● <span data-cam-rec-time>${fmtDur(Math.floor((Date.now() - camRec.startedAt) / 1000))}</span></span>` : ''}</div>
+      <div class="seg" style="justify-content:center">${['照片', '视频', '人像'].map(m => `<button data-cam-mode="${m}" aria-pressed="${camMode === m}" ${camRec.on ? 'disabled' : ''}>${m}</button>`).join('')}
       ${[1, 2].map(z => `<button data-cam-zoom="${z}" aria-pressed="${camZoom === z}">${z}x</button>`).join('')}</div>
       <div style="display:flex;align-items:center;justify-content:space-around;padding:8px 22px 34px">
-      <button class="thumb" data-app="gallery" aria-label="打开相册"><i style="background:${grad(S.gallery.count + S.gallery.shots)}"></i></button>
-      <button class="shutter" data-shutter data-testid="shutter" aria-label="快门"></button>
-      <span class="muted" data-testid="shot-count">已拍 ${S.gallery.shots}</span></div></div>`;
+      <button class="thumb" data-app="gallery" aria-label="打开相册${latest === undefined ? '（暂无照片）' : ''}">${latest === undefined ? '<i style="background:var(--line)"></i>' : `<i style="background:${grad(latest)}"></i>`}</button>
+      <button class="shutter ${camRec.on ? 'recording' : ''}" data-shutter data-testid="shutter" aria-label="${shutterLabel}" aria-pressed="${camRec.on}" ${Date.now() - lastShotAt < 330 ? 'disabled' : ''}></button>
+      <span class="muted" data-testid="shot-count">已拍 ${S.gallery.shots}</span></div></div>`; }
     case 'gallery': {
-      const total = S.gallery.count + S.gallery.shots;
-      if (galView >= 0) return `<div class="appview"><div class="viewer" data-testid="gallery-viewer">
-        <div class="bar"><button data-gal-back aria-label="返回">‹</button><span>${galView + 1} / ${total}</span><button data-gal-fav aria-label="收藏">${S.gallery.favs.includes(galView) ? '❤️' : '🤍'}</button></div>
+      const vis = galVisible(); const pos = vis.indexOf(galView);
+      if (galView >= 0 && pos < 0) galView = -1;
+      if (galView >= 0) { const meta = S.gallery.meta[galView]; const fav = S.gallery.favs.includes(galView);
+        return `<div class="appview"><div class="viewer" data-testid="gallery-viewer">
+        <div class="bar" style="padding-bottom:12px"><button data-gal-back aria-label="返回列表">‹</button>
+        <span aria-live="polite" data-testid="gal-pos">第 ${pos + 1} 张，共 ${vis.length} 张${pos === 0 ? '（已是第一张）' : ''}${pos === vis.length - 1 ? '（已是最后一张）' : ''}</span>
+        <button data-gal-fav aria-pressed="${fav}" aria-label="${fav ? '已收藏，点击取消收藏' : '收藏'}">${fav ? '❤️' : '🤍'}</button></div>
         <div class="big"><i style="background:${grad(galView)};transform:scale(${galZoom})"></i></div>
-        <div class="bar"><button data-gal-prev aria-label="上一张">◀</button><button data-gal-zoom aria-label="缩放">🔍 ${galZoom}x</button>
-        <button data-gal-share aria-label="分享">↗ 分享</button><button data-gal-next aria-label="下一张">▶</button></div></div></div>`;
-      return `<div class="appview" data-testid="app-gallery">${appHead('相册', `<button class="iconbtn" data-gal-select aria-pressed="${galSelect}" aria-label="多选">${galSelect ? '✓' : '☑'}</button>`)}
-        <p class="muted" style="padding:0 18px">${total} 张 · 收藏 ${S.gallery.favs.length}${galSelect ? ` · 已选 <b data-testid="gal-sel-count">${galSel.size}</b>` : ''}（代码生成的渐变图）</p>
-        <div class="scroll"><div class="grid3">${Array.from({ length: total }, (_, i) => `<button data-gal="${i}" aria-label="照片 ${i + 1}"><i style="background:${grad(i)}"></i>${S.gallery.favs.includes(i) ? '<span class="fav">❤️</span>' : ''}${galSel.has(i) ? '<span class="fav" style="left:6px;right:auto">✅</span>' : ''}</button>`).join('')}</div></div></div>`;
+        ${meta ? `<p style="text-align:center;color:#ccc;margin:0" data-testid="gal-meta">${meta.mode} · ${meta.front ? '前置' : '后置'} · ${meta.zoom}x</p>` : ''}
+        <div class="bar"><button data-gal-prev aria-label="上一张" ${pos === 0 ? 'disabled' : ''}>◀</button><button data-gal-zoom aria-label="缩放">🔍 ${galZoom}x</button>
+        <button data-gal-share aria-label="分享">↗ 分享</button><button data-gal-del aria-label="删除这张">🗑 删除</button>
+        <button data-gal-next aria-label="下一张" ${pos === vis.length - 1 ? 'disabled' : ''}>▶</button></div></div></div>`; }
+      const favVis = S.gallery.favs.filter(i => vis.includes(i)).length;
+      return `<div class="appview" data-testid="app-gallery">${appHead('相册', `<button class="iconbtn" data-gal-select aria-pressed="${galSelect}" aria-label="${galSelect ? '退出多选' : '多选'}">${galSelect ? '✓' : '☑'}</button>`)}
+        <p class="muted" style="padding:0 18px">${vis.length} 张 · 收藏 ${favVis}${galSelect ? ` · 已选 <b data-testid="gal-sel-count">${galSel.size}</b>` : ''}（代码生成的渐变图）</p>
+        ${galSelect ? `<div class="seg" style="padding:0 16px 10px"><button data-gal-fav-sel data-testid="gal-fav-sel" ${galSel.size ? '' : 'disabled'}>❤️ 收藏所选</button>
+        <button data-gal-del-sel data-testid="gal-del-sel" ${galSel.size ? '' : 'disabled'}>🗑 删除所选</button></div>` : ''}
+        <div class="scroll">${vis.length ? `<div class="grid3">${vis.map(i => { const fav = S.gallery.favs.includes(i); const sel = galSel.has(i);
+          return `<button data-gal="${i}" ${galSelect ? `aria-pressed="${sel}"` : ''} aria-label="照片 ${i + 1}${fav ? '，已收藏' : ''}${galSelect ? (sel ? '，已选' : '，未选') : ''}"><i style="background:${grad(i)}"></i>${fav ? '<span class="fav">❤️</span>' : ''}${sel ? '<span class="fav" style="left:6px;right:auto">✅</span>' : ''}</button>`; }).join('')}</div>`
+        : '<div class="empty" data-testid="gal-empty">🖼️<br>相册是空的，去相机拍一张吧</div>'}</div></div>`;
     }
     case 'settings': return `<div class="appview" data-testid="app-settings">${appHead('设置')}<div class="scroll">
       <div class="card spot"><b>外观主题</b><div class="seg">${(['light', 'dark', 'glass', 'oled'] as Theme[]).map(t => `<button data-theme="${t}" aria-pressed="${settings.theme === t}" data-testid="theme-${t}">${{ light: '浅色', dark: '深色', glass: '液态玻璃', oled: 'OLED' }[t]}</button>`).join('')}</div>
@@ -292,6 +325,7 @@ function selectorFor(el: Element | null): string {
   return '';
 }
 function render() {
+  if (camRec.on && !(S.screen === 'app' && S.app === 'camera' && !S.overlay)) pendingToast = stopCamRec();
   const focusSel = selectorFor(document.activeElement);
   cleanup(); applySettings();
   const onLight = S.screen === 'app';
@@ -317,6 +351,7 @@ function render() {
     <div class="seg"><button data-go-lock>🔒 锁屏</button><button data-go-home>🏠 主屏</button><button data-open-switcher>🗂 多任务</button></div>
     <p class="kbd-hint">非官方概念：不代表任何真实产品，与任何厂商无关联。数据仅存本机。</p></aside></main>`;
   bind(); startLoops(); persist();
+  if (pendingToast) { const m = pendingToast; pendingToast = ''; toast(m); }
   if (focusSel && document.activeElement === document.body && !pendingFocus && !pendingRestore) $(focusSel)?.focus();
 }
 function startLoops() {
@@ -331,6 +366,7 @@ function startLoops() {
       if (S.islandMode !== 'music') { S.islandMode = 'music'; const isl = $('[data-island]'); if (isl) isl.innerHTML = islandLabel(); }
       persist();
     }
+    if (camRec.on) { const e = $('[data-cam-rec-time]'); if (e) e.textContent = fmtDur(Math.floor((Date.now() - camRec.startedAt) / 1000)); }
     if (S.cc.rec && recStartedAt) { const e = $('[data-testid=island-rec]'); if (e) { const sec = Math.floor((Date.now() - recStartedAt) / 1000); e.textContent = `录制中 ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; } }
     if (S.cc.timer && S.timerSec > 0) { S.timerSec--; if (S.timerSec === 0) { S.cc.timer = false; refreshIsland(); render(); toast('计时器时间到'); return; } const e = $('[data-testid=island-timer]'); if (e) e.textContent = `${Math.floor(S.timerSec / 60)}:${String(S.timerSec % 60).padStart(2, '0')}`; }
     if (S.islandMode === 'call') { S.callSec++; const isl = $('[data-island]'); if (isl && S.overlay !== 'island') isl.innerHTML = islandLabel(); }
@@ -340,6 +376,7 @@ function startLoops() {
     const ctx = canvas.getContext('2d')!; let t0 = performance.now(); let raf = 0; let dead = false;
     const draw = (now: number) => {
       if (dead) return; const t = (now - t0) / 1000;
+      ctx.save(); ctx.translate(260, 345); ctx.scale(camZoom * (camFront ? -1 : 1), camZoom); ctx.translate(-260, -345);
       const g = ctx.createLinearGradient(0, 0, 0, 690); g.addColorStop(0, camFront ? '#fda4af' : '#7dd3fc'); g.addColorStop(.55, '#a5b4fc'); g.addColorStop(1, '#166534');
       ctx.fillStyle = g; ctx.fillRect(0, 0, 520, 690);
       ctx.fillStyle = 'rgba(255,235,160,.95)'; ctx.beginPath(); ctx.arc(400 + Math.sin(t * .6) * 26, 130, 44, 0, 7); ctx.fill();
@@ -350,7 +387,7 @@ function startLoops() {
       ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 1;
       for (let i = 1; i < 3; i++) { ctx.beginPath(); ctx.moveTo(520 * i / 3, 0); ctx.lineTo(520 * i / 3, 690); ctx.stroke(); ctx.beginPath(); ctx.moveTo(0, 690 * i / 3); ctx.lineTo(520, 690 * i / 3); ctx.stroke(); }
       ctx.strokeStyle = '#facc15'; ctx.lineWidth = 3; const fx = 260 + Math.sin(t) * 60, fy = 330 + Math.cos(t * .8) * 40;
-      ctx.strokeRect(fx - 52, fy - 52, 104, 104);
+      ctx.strokeRect(fx - 52, fy - 52, 104, 104); ctx.restore();
       if (!settings.reduced && !document.hidden) raf = requestAnimationFrame(draw); else raf = window.setTimeout(() => draw(performance.now()), 900) as unknown as number;
     };
     raf = requestAnimationFrame(draw);
@@ -408,8 +445,7 @@ function bind() {
     if (S.screen === 'lock' && d === 'up') unlock();
     else if (S.screen === 'home' && d === 'left') { S.homePage = Math.min(1, S.homePage + 1); render(); }
     else if (S.screen === 'home' && d === 'right') { S.homePage = Math.max(0, S.homePage - 1); render(); }
-    else if (S.screen === 'app' && d === 'right' && S.app === 'gallery' && galView >= 0) { galView = Math.max(0, galView - 1); render(); }
-    else if (S.screen === 'app' && d === 'left' && S.app === 'gallery' && galView >= 0) { galView = Math.min(S.gallery.count + S.gallery.shots - 1, galView + 1); render(); }
+    else if (S.screen === 'app' && S.app === 'gallery' && galView >= 0 && (d === 'right' || d === 'left')) { const vis = galVisible(); const p = vis.indexOf(galView); const np = Math.min(vis.length - 1, Math.max(0, p + (d === 'left' ? 1 : -1))); if (vis[np] !== undefined) galView = vis[np]!; render(); }
   });
   let downY = 0, downT = 0;
   screen.addEventListener('pointerdown', e => { downY = e.clientY; downT = Date.now(); });
@@ -513,14 +549,23 @@ function togglePlay() { S.music.playing = !S.music.playing; if (S.music.playing)
 
 function bindApps(root: HTMLElement) {
   // camera
-  $('[data-shutter]', root)?.addEventListener('click', () => {
+  $('[data-shutter]', root)?.addEventListener('click', e => {
+    if (camMode === '视频') {
+      if (camRec.on) { const msg = stopCamRec(); render(); toast(msg); }
+      else { camRec = { on: true, startedAt: Date.now() }; blip(settings.sound, 980); render(); toast('开始录制（模拟）'); }
+      return;
+    }
+    if (Date.now() - lastShotAt < 330) return; lastShotAt = Date.now();
+    (e.currentTarget as HTMLButtonElement).disabled = true;
     const f = $('#cam-flash'); if (f) f.animate([{ opacity: .95 }, { opacity: 0 }], { duration: 320 });
-    blip(settings.sound, 1200); S.gallery.shots++; persist();
+    blip(settings.sound, 1200);
+    const idx = S.gallery.count + S.gallery.shots; S.gallery.shots++;
+    S.gallery.meta[idx] = { zoom: camZoom, front: camFront, mode: camMode }; persist();
     later(330, () => { render(); toast('已保存到相册（模拟）'); });
   });
-  $$('[data-cam-mode]', root).forEach(b => b.addEventListener('click', () => { camMode = b.dataset.camMode!; render(); }));
+  $$('[data-cam-mode]', root).forEach(b => b.addEventListener('click', () => { if (camRec.on) return; camMode = b.dataset.camMode!; render(); }));
   $$('[data-cam-zoom]', root).forEach(b => b.addEventListener('click', () => { camZoom = Number(b.dataset.camZoom); render(); }));
-  $('[data-cam-flip]', root)?.addEventListener('click', () => { camFront = !camFront; render(); });
+  $('[data-cam-flip]', root)?.addEventListener('click', () => { if (camRec.on) return; camFront = !camFront; render(); });
   // gallery
   $$('[data-gal]', root).forEach(b => b.addEventListener('click', () => {
     const i = Number(b.dataset.gal);
@@ -534,8 +579,20 @@ function bindApps(root: HTMLElement) {
     toast(S.gallery.favs.includes(i) ? '已收藏' : '已取消收藏');
   });
   $('[data-gal-zoom]', root)?.addEventListener('click', () => { galZoom = galZoom >= 2.5 ? 1 : galZoom + .75; render(); });
-  $('[data-gal-prev]', root)?.addEventListener('click', () => { galView = Math.max(0, galView - 1); render(); });
-  $('[data-gal-next]', root)?.addEventListener('click', () => { galView = Math.min(S.gallery.count + S.gallery.shots - 1, galView + 1); render(); });
+  const galStep = (d: number) => { const vis = galVisible(); const p = vis.indexOf(galView); const np = p + d; if (np >= 0 && np < vis.length) { galView = vis[np]!; galZoom = 1; render(); } };
+  $('[data-gal-prev]', root)?.addEventListener('click', () => galStep(-1));
+  $('[data-gal-next]', root)?.addEventListener('click', () => galStep(1));
+  $('[data-gal-del]', root)?.addEventListener('click', () => {
+    const vis = galVisible(); const p = vis.indexOf(galView); const rest = vis.filter(i => i !== galView);
+    const target = galView; galView = rest.length ? rest[Math.min(p, rest.length - 1)]! : -1; galZoom = 1;
+    deletePhotos([target]);
+  });
+  $('[data-gal-fav-sel]', root)?.addEventListener('click', () => {
+    S.gallery.favs = [...new Set([...S.gallery.favs, ...galSel])]; const n = galSel.size; galSel.clear(); galSelect = false; render(); toast(`已收藏 ${n} 张`);
+  });
+  $('[data-gal-del-sel]', root)?.addEventListener('click', () => {
+    const ids = [...galSel]; galSel.clear(); galSelect = false; deletePhotos(ids);
+  });
   $('[data-gal-share]', root)?.addEventListener('click', () => toast('分享为模拟操作，未发送任何内容'));
   // settings reset
   $('[data-reset]', root)?.addEventListener('click', () => {
@@ -548,7 +605,7 @@ function bindApps(root: HTMLElement) {
     wrap.querySelector('[data-confirm-reset]')!.addEventListener('click', () => {
       ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'lastRoute'].forEach(k => store.remove('phone18:' + k));
       Object.assign(settings, { theme: 'light', speed: 1, reduced: false, sound: true });
-      S.notifs = defaultNotifs(); S.notes = defaultNotes(); S.gallery = { count: 12, favs: [1, 4], shots: 0 };
+      S.notifs = defaultNotifs(); S.notes = defaultNotes(); S.gallery = { count: 12, favs: [1, 4], shots: 0, deleted: [], meta: {} }; galView = -1; galSel.clear(); galSelect = false;
       S.events = [{ id: 'e1', date: new Date().toISOString().slice(0, 10), title: '设计评审 15:00' }];
       S.music = { track: 0, pos: 24, playing: false }; S.weatherCity = '嘉兴';
       render(); toast('已恢复初始数据');
@@ -668,5 +725,15 @@ export function init() {
     if (['control-center', 'notification-center', 'app-switcher'].includes(r.screen)) S.screen = 'home';
     render();
   });
-  addEventListener('keydown', e => { if (e.key === 'Escape' && S.overlay) setOverlay(''); });
+  addEventListener('keydown', e => { // 单一分发：浮层优先，其次相册查看器
+    if (S.overlay) { if (e.key === 'Escape') setOverlay(''); return; }
+    const ae = document.activeElement as HTMLElement | null;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
+    if (S.screen === 'app' && S.app === 'gallery' && galView >= 0) {
+      const vis = galVisible(); const p = vis.indexOf(galView);
+      if (e.key === 'Escape') { galView = -1; render(); }
+      else if (e.key === 'ArrowLeft' && p > 0) { galView = vis[p - 1]!; galZoom = 1; render(); }
+      else if (e.key === 'ArrowRight' && p >= 0 && p < vis.length - 1) { galView = vis[p + 1]!; galZoom = 1; render(); }
+    }
+  });
 }

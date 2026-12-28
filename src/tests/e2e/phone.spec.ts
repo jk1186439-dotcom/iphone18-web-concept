@@ -294,3 +294,76 @@ test('round2 CC: flight save/override/restore, focus summary, rec>timer island, 
   await expect(page.locator('[data-notif]')).toHaveCount(3);
   await page.keyboard.press('Escape');
 });
+
+test('round3: video record state, auto-stop on leave, short discard, shutter debounce', async ({ page }) => {
+  await unlock(page); await openApp(page, 'camera');
+  // 连点防抖：快速点 3 次只拍 1 张
+  await page.getByTestId('shutter').click();
+  await page.evaluate(() => { const b = document.querySelector<HTMLButtonElement>('[data-shutter]')!; b.disabled = false; b.click(); b.click(); });
+  await expect(page.getByTestId('shot-count')).toContainText('已拍 1');
+  await page.waitForTimeout(400);
+  // 视频录制：开始 -> 指示+禁用模式切换 -> 1.2s 后停止保存
+  await page.locator('[data-cam-mode="视频"]').click();
+  await expect(page.getByTestId('shutter')).toHaveAttribute('aria-label', '开始录制');
+  await page.getByTestId('shutter').click();
+  await expect(page.getByTestId('cam-rec')).toBeVisible();
+  await expect(page.getByTestId('shutter')).toHaveAttribute('aria-label', '停止录制');
+  await expect(page.locator('[data-cam-mode="照片"]')).toBeDisabled();
+  await page.waitForTimeout(1200);
+  await page.getByTestId('shutter').click();
+  await expect(page.getByTestId('shot-count')).toContainText('已拍 2');
+  await expect(page.getByTestId('cam-rec')).toHaveCount(0);
+  // 过短丢弃
+  await page.getByTestId('shutter').click();
+  await page.getByTestId('shutter').click();
+  await expect(page.getByTestId('shot-count')).toContainText('已拍 2');
+  await expect(page.locator('.toast')).toContainText('录制过短');
+  // 离开相机自动停止并保存（无幽灵录制）
+  await page.getByTestId('shutter').click();
+  await page.waitForTimeout(1100);
+  await page.getByTestId('homebar').click();
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  await openApp(page, 'camera');
+  await expect(page.getByTestId('cam-rec')).toHaveCount(0);
+  await expect(page.getByTestId('shot-count')).toContainText('已拍 3');
+});
+
+test('round3: gallery delete/undo, multi-select actions, viewer bounds+keyboard', async ({ page }) => {
+  await unlock(page); await openApp(page, 'gallery');
+  await expect(page.getByTestId('app-gallery')).toContainText('12 张');
+  // 查看器首张 prev 禁用、位置播报、键盘翻页、Esc 返回
+  await page.locator('[data-gal="0"]').click();
+  await expect(page.getByTestId('gal-pos')).toContainText('第 1 张，共 12 张');
+  await expect(page.locator('[data-gal-prev]')).toBeDisabled();
+  await expect(page.locator('[data-gal-fav]')).toHaveAttribute('aria-pressed', 'false');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByTestId('gal-pos')).toContainText('第 2 张');
+  await expect(page.locator('[data-gal-fav]')).toHaveAttribute('aria-pressed', 'true'); // 下标1默认收藏
+  // 查看器删当前张 -> 跳下一张；撤销恢复
+  await page.locator('[data-gal-del]').click();
+  await expect(page.getByTestId('gal-pos')).toContainText('共 11 张');
+  await page.locator('.toast button').click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('app-gallery')).toContainText('12 张');
+  // 多选：0 选中按钮禁用，aria-pressed，删除所选+撤销
+  await page.locator('[data-gal-select]').click();
+  await expect(page.getByTestId('gal-del-sel')).toBeDisabled();
+  await page.locator('[data-gal="0"]').click(); await page.locator('[data-gal="2"]').click();
+  await expect(page.locator('[data-gal="0"]')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('gal-del-sel').click();
+  await expect(page.getByTestId('app-gallery')).toContainText('10 张');
+  await page.locator('.toast button').click();
+  await expect(page.getByTestId('app-gallery')).toContainText('12 张');
+  // 收藏所选
+  await page.locator('[data-gal-select]').click();
+  await page.locator('[data-gal="3"]').click();
+  await page.getByTestId('gal-fav-sel').click();
+  await expect(page.getByTestId('app-gallery')).toContainText('收藏 3');
+  // deleted 持久化
+  await page.locator('[data-gal-select]').click();
+  await page.locator('[data-gal="3"]').click();
+  await page.getByTestId('gal-del-sel').click();
+  await expect(page.getByTestId('app-gallery')).toContainText('11 张');
+  await page.reload();
+  await expect(page.getByTestId('app-gallery')).toContainText('11 张');
+});
