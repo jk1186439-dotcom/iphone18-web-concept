@@ -106,3 +106,33 @@ describe('round8 eco hysteresis', () => {
     expect(nextEcoState(st, NaN)).toEqual(st);
   });
 });
+
+import { PLACES, placeById, routePlan, fmtDistance, navProgress } from '../../lib/maps';
+describe('round12 maps route/progress', () => {
+  it('routePlan deterministic: steps sum to total, eta by mode speed', () => {
+    const park = placeById('park')!;
+    for (const m of ['walk', 'bike', 'drive'] as const) {
+      const plan = routePlan(park, m);
+      expect(plan.steps.reduce((n, s) => n + s.dist, 0)).toBe(park.dist);
+      expect(plan.steps).toHaveLength(3);
+    }
+    expect(routePlan(park, 'walk').etaMin).toBe(6); // 450/80=5.625→6
+    expect(routePlan(park, 'drive').etaMin).toBe(1);
+    expect(PLACES).toHaveLength(6);
+    expect(new Set(PLACES.map(p => p.id)).size).toBe(6);
+  });
+  it('fmtDistance boundaries', () => {
+    expect(fmtDistance(0)).toBe('0 米'); expect(fmtDistance(999)).toBe('999 米');
+    expect(fmtDistance(1000)).toBe('1 公里'); expect(fmtDistance(1500)).toBe('1.5 公里');
+    expect(fmtDistance(-5)).toBe('0 米');
+  });
+  it('navProgress derives from elapsed, boundary goes to next step, arrival clamps', () => {
+    const plan = routePlan(placeById('park')!, 'drive'); // 450m, sim 250m/s
+    expect(navProgress(plan, 0)).toMatchObject({ stepIdx: 0, done: false });
+    expect(navProgress(plan, 0).remainM).toBe(450);
+    const mid = navProgress(plan, 1000); // traveled 250 > step1 203
+    expect(mid.stepIdx).toBe(1); expect(mid.remainM).toBe(200);
+    expect(navProgress(plan, 100000)).toEqual({ stepIdx: 2, remainM: 0, stepRemainM: 0, done: true });
+    expect(navProgress(plan, -500).remainM).toBe(450); // 墙钟回拨 clamp
+  });
+});

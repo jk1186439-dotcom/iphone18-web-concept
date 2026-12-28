@@ -721,7 +721,7 @@ test('round8 island live region + unified mode request + anchors', async ({ page
   await page.locator('[data-island-mode="record"]').click();
   await expect(island).toContainText('录制中');
   await page.locator('[data-island-mode="nav"]').click();
-  await expect(island).toContainText('右转');
+  await expect(island).toContainText('导航未开始'); // round12：无路线占位，不再写死假文案
   await expect(page.getByTestId('island-live')).toContainText('录制已停止');
   await page.keyboard.press('Escape');
   // live region 节点跨 render 不重建
@@ -988,4 +988,92 @@ test('round11 mail outbox: flight queue, CC flush, reload reconcile, dirty heali
   await expect(page.getByTestId('app-mail')).not.toContainText('已排队');
   const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('phone18:mail')!));
   expect(stored.every((m: { folder: string }) => m.folder !== 'outbox')).toBe(true);
+});
+
+test('round12 maps: search/category/fav, mode ETA, nav island + leave-app + arrival', async ({ page }) => {
+  await unlock(page);
+  await page.locator('[data-home-page="1"]').click();
+  await page.getByTestId('app-maps').click();
+  await expect(page.getByTestId('app-maps')).toBeVisible();
+  await expect(page.locator('.mappin')).toHaveCount(6);
+  await expect(page.getByTestId('pin-park')).toHaveAttribute('aria-label', /湖边公园，450 米/);
+  // 搜索局部更新+计数；Esc 清词保焦点
+  await page.getByTestId('map-search').fill('咖啡');
+  await expect(page.getByTestId('map-count')).toContainText('找到 1 个地点');
+  await expect(page.locator('[data-map-list] [data-map-place]')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('map-search')).toHaveValue('');
+  await expect(page.getByTestId('map-search')).toBeFocused();
+  await page.getByTestId('map-search').fill('zzz');
+  await expect(page.getByTestId('map-empty')).toBeVisible();
+  await page.locator('[data-map-clear-search]').click();
+  await expect(page.locator('[data-map-list] [data-map-place]')).toHaveCount(6);
+  // 分类+收藏
+  await page.locator('[data-map-cat="文化"]').click();
+  await expect(page.locator('[data-map-list] [data-map-place]')).toHaveCount(2);
+  await page.locator('[data-map-fav="library"]').click();
+  await expect(page.locator('[data-map-fav="library"]')).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('[data-map-cat="收藏"]').click();
+  await expect(page.locator('[data-map-list] [data-map-place]')).toHaveCount(1);
+  await page.locator('[data-map-cat="全部"]').click();
+  // 选地点+方式 ETA
+  await page.getByTestId('pin-cafe').click();
+  await expect(page.getByTestId('map-detail')).toContainText('街角咖啡');
+  await expect(page.getByTestId('map-eta')).toContainText('步行约 9 分钟');
+  await page.locator('[data-map-mode="drive"]').click();
+  await expect(page.getByTestId('map-eta')).toContainText('驾车约 2 分钟');
+  await expect(page.getByTestId('map-steps')).toContainText('到达街角咖啡');
+  // 开始导航：岛真实文案、最近写入、离开 App 继续、到达自动结束
+  await page.getByTestId('map-start').click();
+  await expect(page.getByTestId('nav-card')).toBeVisible();
+  await expect(page.getByTestId('island-nav')).toContainText('剩');
+  await expect(page.getByTestId('map-recents')).toContainText('街角咖啡');
+  await page.getByTestId('homebar').click();
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  await expect(page.getByTestId('island-nav')).toContainText('剩'); // 后台继续
+  await expect(page.locator('.toast')).toContainText('已到达街角咖啡', { timeout: 9000 });
+  await expect(page.getByTestId('island-nav')).toHaveCount(0);
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('phone18:maps')!));
+  expect(stored.favs).toEqual(['library']); expect(stored.recents).toEqual(['cafe']);
+});
+
+test('round12 maps: dirty healing, nav placeholder, Esc ends nav, flight offline usable', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('phone18:maps', JSON.stringify({ favs: ['park', '__proto__', 'park', 123, 'nope'], recents: 'junk' })));
+  await page.reload(); await unlock(page);
+  await page.locator('[data-home-page="1"]').click();
+  await page.getByTestId('app-maps').click();
+  await expect(page.locator('[data-map-fav="park"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('map-recents')).toHaveCount(0); // recents 脏不连累 favs
+  // 无路线滑入 nav 占位态，不造假路线
+  await page.getByTestId('island').click();
+  await page.locator('[data-island-mode="nav"]').click();
+  await expect(page.getByTestId('island-nav')).toContainText('导航未开始');
+  await page.keyboard.press('Escape'); // 关浮层
+  // 开始慢速导航后 Esc 结束（焦点不在搜索框）
+  await page.getByTestId('pin-station').click();
+  await page.getByTestId('map-start').click();
+  await expect(page.getByTestId('nav-card')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.toast')).toContainText('导航已结束');
+  await expect(page.getByTestId('nav-card')).toHaveCount(0);
+  // 刷新不恢复导航（防幽灵）
+  await page.getByTestId('map-start').click();
+  await expect(page.getByTestId('nav-card')).toBeVisible();
+  await page.reload(); // 路由恢复回地图页，导航不恢复
+  await expect(page.getByTestId('app-maps')).toBeVisible();
+  await expect(page.getByTestId('island-nav')).toHaveCount(0);
+  await expect(page.getByTestId('nav-card')).toHaveCount(0);
+  await page.getByTestId('homebar').click();
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  // 飞行模式离线可用
+  await page.locator('[data-zone="control"]').click();
+  await page.getByTestId('cc-flight').click();
+  await page.keyboard.press('Escape');
+  await page.locator('[data-home-page="1"]').click();
+  await page.getByTestId('app-maps').click();
+  await expect(page.getByTestId('map-summary')).toContainText('离线数据可用');
+  await page.getByTestId('map-start').click();
+  await expect(page.getByTestId('nav-card')).toBeVisible();
+  await page.getByTestId('end-nav').click();
+  await expect(page.getByTestId('nav-card')).toHaveCount(0);
 });

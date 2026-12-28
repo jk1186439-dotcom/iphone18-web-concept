@@ -12,6 +12,7 @@ import { progressPct } from './motion/progress';
 import { trapFocus } from './lib/a11y';
 import { localISO, isValidISODate, formatTemp, dayLabel } from './lib/datetime';
 import { normalizeBrowserUrl, browserTitle } from './lib/browser';
+import { PLACES, placeById, routePlan, fmtDistance, navProgress, MODE_NAMES as TRAVEL_NAMES, type TravelMode, type RoutePlan } from './lib/maps';
 
 type Theme = 'light' | 'dark' | 'glass' | 'oled';
 interface Settings { theme: Theme; speed: number; reduced: boolean; reducedManual: boolean; sound: boolean }
@@ -69,6 +70,7 @@ const S = {
   calls: loadJSON<unknown>(store, 'phone18:calls', []) as CallRec[],
   alarms: loadJSON<unknown>(store, 'phone18:alarms', [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]) as Alarm[],
   mails: loadJSON<unknown>(store, 'phone18:mail', defaultMails()) as Mail[],
+  maps: loadJSON<unknown>(store, 'phone18:maps', { favs: [], recents: [] }) as { favs: string[]; recents: string[] },
   timerSec: 300, callSec: 0,
 };
 const TRACKS = [
@@ -136,6 +138,10 @@ S.mails = Array.isArray(S.mails) ? S.mails.filter(m => m && typeof m.id === 'str
   .sort((a, b) => b.at - a.at) : defaultMails();
 while (S.mails.length > 100) { const i = [...S.mails].reverse().findIndex(m => m.read && !m.starred); S.mails.splice(i >= 0 ? S.mails.length - 1 - i : S.mails.length - 1, 1); }
 if (!S.cc.flight) S.mails.forEach(m => { if (m.folder === 'outbox') m.folder = 'sent'; }); // 载入 reconcile：飞行已关则排队邮件转已发送，不残留
+// 地图校验：favs/recents 独立白名单（只认地点 id，防原型键）、去重保序、截断；非对象整表回空
+{ const ids = new Set(PLACES.map(x => x.id)); const clean = (v: unknown, cap: number) => Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string' && ids.has(x)))].slice(0, cap) : [];
+  const raw = (S.maps && typeof S.maps === 'object' && !Array.isArray(S.maps)) ? S.maps as Record<string, unknown> : {};
+  S.maps = { favs: clean(raw.favs, 6), recents: clean(raw.recents, 6) }; }
 const mailUnread = () => S.mails.filter(m => m.folder === 'inbox' && !m.read).length; // 未读单一真源：仅收件箱未读，归档/星标未读不进角标
 const unreadTotal = () => S.threads.reduce((n, t) => n + t.unread, 0); // 未读单一真源：会话 unread，不与通知中心互串
 function noteWhen(n: Note): string {
@@ -208,9 +214,9 @@ function persist() {
   saveJSON(store, 'phone18:control-center', S.cc); saveJSON(store, 'phone18:gallery', S.gallery);
   saveJSON(store, 'phone18:notes', S.notes); saveJSON(store, 'phone18:calendar', S.events);
   saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:recent', S.recent); saveJSON(store, 'phone18:weather', S.weather);
-  saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls); saveJSON(store, 'phone18:alarms', S.alarms); saveJSON(store, 'phone18:mail', S.mails);
+  saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls); saveJSON(store, 'phone18:alarms', S.alarms); saveJSON(store, 'phone18:mail', S.mails); saveJSON(store, 'phone18:maps', S.maps);
   saveJSON(store, 'phone18:lastRoute', location.hash);
-  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta) };
+  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta), maps: S.maps, nav: navState ? navState.plan.placeId : '' };
 }
 function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
@@ -234,7 +240,7 @@ function islandLabel() {
     case 'music': return `<span class="disc"></span><span>${esc(t.title)}</span><span class="bars"><i style="height:8px"></i><i style="height:14px;animation-delay:.15s"></i><i style="height:10px;animation-delay:.3s"></i></span>`;
     case 'timer': return `<span>⏱️</span><span data-testid="island-timer">${timerState.status === 'paused' ? '已暂停 ' : ''}${Math.floor(S.timerSec / 60)}:${String(S.timerSec % 60).padStart(2, '0')}</span>`;
     case 'record': { const sec = recStartedAt ? Math.floor((Date.now() - recStartedAt) / 1000) : 0; return `<span style="color:#ff453a">●</span><span data-testid="island-rec">录制中 ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}</span>`; }
-    case 'nav': return `<span>⬆️</span><span>300 米后右转</span>`;
+    case 'nav': return navState ? `<span>⬆️</span><span data-testid="island-nav">${esc(navIslandText())}</span>` : `<span>🗺️</span><span data-testid="island-nav">导航未开始</span>`;
     case 'call': return `<span>📞</span><span>通话 ${Math.floor(S.callSec / 60)}:${String(S.callSec % 60).padStart(2, '0')}</span>`;
     default: return `<span style="opacity:.85">●</span>`;
   }
@@ -315,7 +321,8 @@ function islandExpandedHTML() {
     <p class="muted">当前：${S.islandMode}。左右滑动灵动岛也可切换活动，点击收起。</p>
     ${S.islandMode === 'music' ? `<button class="primary" data-cc-play>${S.music.playing ? '⏸ 暂停' : '▶ 播放'} ${esc(TRACKS[S.music.track]!.title)}</button>` : ''}
     ${S.islandMode === 'timer' ? `<button class="primary" data-timer-reset>重置 5:00</button>` : ''}
-    ${callMeta ? `<button class="primary" data-end-call data-testid="island-end-call" style="background:#ff3b30">挂断 ${esc(callMeta.number)}</button>` : ''}</div>`;
+    ${callMeta ? `<button class="primary" data-end-call data-testid="island-end-call" style="background:#ff3b30">挂断 ${esc(callMeta.number)}</button>` : ''}
+    ${navState ? `<button class="primary" data-end-nav data-testid="island-end-nav" style="background:#ff3b30">结束导航（去${esc(placeById(navState.plan.placeId)!.name)}）</button>` : ''}</div>`;
 }
 
 let camMode = '照片', camZoom = 1, camFront = false;
@@ -409,6 +416,37 @@ function mailListHTML(): string { const list = filteredMails();
     <span class="thread-preview">${esc(m.body.slice(0, 42))}</span></span>
     <span class="muted">${msgWhen(m.at)}</span></button>
     <button class="iconbtn" data-mail-star="${m.id}" aria-pressed="${m.starred}" aria-label="${m.starred ? '取消星标' : '加星标'}：${esc(m.subject || '无主题')}">${m.starred ? '★' : '☆'}</button></div>`).join(''); }
+// 地图状态：收藏/最近持久化；导航只存内存（刷新不恢复防幽灵），进度由 startedAt 推导不累加
+let mapQuery = ''; let mapCat = '全部'; let mapSel = 'park'; let mapMode = 'walk' as TravelMode;
+let navState: { plan: RoutePlan; startedAt: number; lastStep: number } | null = null;
+const MAP_CATS = ['全部', '收藏', '餐饮', '文化', '交通', '自然'];
+function filteredPlaces() { const q = mapQuery.trim().toLowerCase();
+  return PLACES.filter(x => (mapCat === '全部' || (mapCat === '收藏' ? S.maps.favs.includes(x.id) : x.cat === mapCat)) && (!q || x.name.toLowerCase().includes(q) || x.cat.includes(q))); }
+function mapMetaHTML(): string { const n = filteredPlaces().length;
+  return `<p class="muted" aria-live="polite" data-testid="map-count" style="margin:8px 2px 0">${mapQuery.trim() ? `找到 ${n} 个地点` : `共 ${n} 个地点`}${mapQuery.trim() && !n ? ' <button data-map-clear-search>清除搜索</button>' : ''}</p>`; }
+function mapListHTML(): string { const list = filteredPlaces();
+  if (!list.length) return `<div class="empty" data-testid="map-empty">${mapQuery.trim() ? '没有匹配的地点' : mapCat === '收藏' ? '还没有收藏地点，点地点旁的星标收藏' : '此分类暂无地点'}</div>`;
+  return list.map(x => `<div class="listrow" style="${mapSel === x.id ? 'background:var(--surface2)' : ''}">
+    <button data-map-place="${x.id}" aria-pressed="${mapSel === x.id}" aria-label="${x.name}，${x.cat}，${fmtDistance(x.dist)}，${x.dir}方向" style="flex:1;text-align:left;display:flex;gap:12px;align-items:center"><span style="font-size:22px">${x.icon}</span><span><b>${x.name}</b><br><span class="muted">${x.cat} · ${fmtDistance(x.dist)} · ${x.dir}</span></span></button>
+    <button data-map-fav="${x.id}" aria-pressed="${S.maps.favs.includes(x.id)}" aria-label="${S.maps.favs.includes(x.id) ? '取消收藏' : '收藏'}${x.name}" style="font-size:19px;padding:8px">${S.maps.favs.includes(x.id) ? '⭐' : '☆'}</button></div>`).join(''); }
+function navIslandText(): string { if (!navState) return '导航未开始';
+  const pr = navProgress(navState.plan, Date.now() - navState.startedAt);
+  const step = navState.plan.steps[pr.stepIdx]!;
+  return pr.done ? `已到达${placeById(navState.plan.placeId)!.name}` : `${step.short} · 剩 ${fmtDistance(pr.remainM)}`; }
+function endNav(reason: 'ended' | 'arrived'): boolean { // 单一出口幂等；岛按优先级回落，不误清计时/录制/通话
+  if (!navState) return false;
+  const name = placeById(navState.plan.placeId)!.name; const key = 'nav:' + reason + ':' + navState.startedAt;
+  navState = null; if (S.islandMode === 'nav') S.islandMode = 'idle'; refreshIsland(); // 到达/结束回落，不残留占位（占位仅手动滑入）
+  announce(key, reason === 'arrived' ? `已到达${name}` : `导航已结束（去${name}）`);
+  return true; }
+function startNav(placeId: string) { // 已有导航直接覆盖；recents 在开始时写（真实意图），去重截断置顶
+  const place = placeById(placeId); if (!place) return;
+  const switching = Boolean(navState && navState.plan.placeId !== placeId);
+  navState = { plan: routePlan(place, mapMode), startedAt: Date.now(), lastStep: 0 };
+  S.maps.recents = [placeId, ...S.maps.recents.filter(x => x !== placeId)].slice(0, 6);
+  mapSel = placeId; refreshIsland(); render();
+  announce('nav:start:' + navState.startedAt, `导航开始，去${place.name}，${TRAVEL_NAMES[mapMode]}约 ${navState.plan.etaMin} 分钟`);
+  toast(switching ? `导航已切换到${place.name}（模拟）` : `导航开始：去${place.name}（模拟，灵动岛显示进度）`); }
 function flushOutbox(): number { // 单一 reconcile 出口、幂等：飞行关则排队转已发送，调用方合并 toast
   if (S.cc.flight) return 0; let n = 0;
   S.mails.forEach(m => { if (m.folder === 'outbox') { m.folder = 'sent'; n++; } });
@@ -634,6 +672,33 @@ function appHTML(id: string): string {
         <div style="padding:10px 16px 6px"><input class="field" type="search" data-mail-search value="${esc(mailQuery)}" placeholder="搜索当前页签…" aria-label="搜索邮件">
         <div data-mail-meta>${mailMetaHTML()}</div></div>
         <div class="scroll" data-mail-list role="tabpanel" aria-label="${MAIL_TABS.find(t => t[0] === mailFolder)![1]}">${mailListHTML()}</div></div>`; }
+    case 'maps': { const sel = placeById(mapSel) ?? PLACES[0]!; const plan = routePlan(sel, mapMode);
+      const nav = navState; const navPlace = nav ? placeById(nav.plan.placeId)! : null;
+      const pr = nav ? navProgress(nav.plan, Date.now() - nav.startedAt) : null;
+      return `<div class="appview" data-testid="app-maps">${appHead('地图')}<div class="scroll">
+      <p class="muted" style="padding:0 18px" data-testid="map-summary">本地模拟地图，不定位、不联网${S.cc.flight ? ' · ✈️ 飞行模式中，离线数据可用' : ''}</p>
+      <div class="mapbox" role="group" aria-label="模拟街区图">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="100" fill="#dcefe0"/><ellipse cx="14" cy="14" rx="20" ry="13" fill="#a8d8f0"/><path d="M0 78 Q30 68 55 76 T100 70 L100 100 L0 100 Z" fill="#bfe3f5"/><g stroke="#fff" stroke-width="3.2"><path d="M50 100 L50 0"/><path d="M0 46 L100 40"/><path d="M12 100 L78 0"/><path d="M0 22 L100 28"/></g><g stroke="#f5c86e" stroke-width="1.4"><path d="M50 100 L50 0"/><path d="M0 46 L100 40"/></g>
+        <polyline points="50,72 ${(50 + sel.x) / 2},${(72 + sel.y) / 2} ${sel.x},${sel.y}" fill="none" stroke="#0a84ff" stroke-width="2.2" stroke-dasharray="3 2"/></svg>
+        <span class="map-me" style="left:50%;top:72%" aria-hidden="true"></span>
+        ${PLACES.map(x => `<button class="mappin ${mapSel === x.id ? 'sel' : ''}" style="left:${x.x}%;top:${x.y}%" data-map-place="${x.id}" data-testid="pin-${x.id}" aria-pressed="${mapSel === x.id}" aria-label="${x.name}，${fmtDistance(x.dist)}，${x.dir}方向">${x.icon}</button>`).join('')}
+      </div>
+      ${nav && navPlace && pr ? `<div class="card" data-testid="nav-card"><b>🧭 导航中：去${navPlace.name}</b>
+        <p class="muted" style="margin:6px 0"><span data-nav-step>${esc(nav.plan.steps[pr.stepIdx]!.text)}</span> · 剩 <span data-nav-remain>${fmtDistance(pr.remainM)}</span> · ${TRAVEL_NAMES[nav.plan.mode]}</p>
+        <div class="loadbar"><i data-nav-bar style="width:${Math.min(100, Math.max(0, (1 - pr.remainM / nav.plan.total) * 100))}%"></i></div>
+        <button class="primary" data-end-nav data-testid="end-nav" style="background:#ff3b30;margin-top:10px">结束导航</button></div>` : ''}
+      <div style="padding:0 16px 6px"><input class="field" type="search" data-map-search data-testid="map-search" value="${esc(mapQuery)}" placeholder="搜索地点…" aria-label="搜索地点">
+      <div data-map-meta>${mapMetaHTML()}</div></div>
+      <div class="seg" style="padding:0 16px 8px" role="group" aria-label="地点分类">${MAP_CATS.map(c => `<button data-map-cat="${c}" aria-pressed="${mapCat === c}">${c}</button>`).join('')}</div>
+      ${S.maps.recents.length && !mapQuery.trim() ? `<p class="muted" style="padding:0 18px" data-testid="map-recents">最近：${S.maps.recents.map(id => `<button data-map-place="${id}" style="text-decoration:underline">${placeById(id)!.name}</button>`).join(' · ')}</p>` : ''}
+      <div data-map-list>${mapListHTML()}</div>
+      <div class="card" data-testid="map-detail" style="margin-top:12px"><b style="font-size:18px">${sel.icon} ${sel.name}</b>
+        <p class="muted" style="margin:6px 0">${sel.cat} · ${fmtDistance(sel.dist)} · ${sel.dir}方向<br>${sel.desc}</p>
+        <div class="seg" role="group" aria-label="出行方式">${(['walk', 'bike', 'drive'] as TravelMode[]).map(m => `<button data-map-mode="${m}" aria-pressed="${mapMode === m}">${{ walk: '🚶 步行', bike: '🚲 骑行', drive: '🚗 驾车' }[m]}</button>`).join('')}</div>
+        <p class="muted" data-testid="map-eta">${TRAVEL_NAMES[mapMode]}约 ${plan.etaMin} 分钟 · 全程 ${fmtDistance(plan.total)}</p>
+        <div data-testid="map-steps">${plan.steps.map((st, i) => `<div class="listrow" data-nav-step-item="${i}"><span>${i + 1}. ${esc(st.text)}</span><span class="muted" style="margin-left:auto">${fmtDistance(st.dist)}</span></div>`).join('')}</div>
+        ${nav && nav.plan.placeId === sel.id ? '<p class="muted">正在导航到此地，进度见上方与灵动岛。</p>' : `<button class="primary" data-map-start="${sel.id}" data-testid="map-start" style="margin-top:10px">${nav ? '切换导航到此地' : '开始导航'}（模拟）</button>`}
+      </div></div></div>`; }
     default: { const a = appById(id); if (!a) return `<div class="appview">${appHead('应用')}<div class="empty">应用不存在</div></div>`;
       return `<div class="appview" data-testid="app-${id}">${appHead(a.name)}<div class="scroll">
       <div class="card spot" style="text-align:center;padding:30px 18px"><div style="font-size:56px">${a.icon}</div>
@@ -648,7 +713,7 @@ function selectorFor(el: Element | null): string {
   if (!el || el === document.body) return '';
   const d = (el as HTMLElement).dataset || {};
   if (d.testid) return `[data-testid="${d.testid}"]`;
-  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill','timerPreset','swAct','alarmToggle','alarmDel','mailOpen','mailStar','mailTab']) {
+  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill','timerPreset','swAct','alarmToggle','alarmDel','mailOpen','mailStar','mailTab','mapPlace','mapCat','mapMode','mapFav','mapStart']) {
     if (k in d) { const attr = 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); return d[k] ? `[${attr}="${d[k]}"]` : `[${attr}]`; }
   }
   const label = el.getAttribute('aria-label');
@@ -738,6 +803,16 @@ function tickOnce() { // 1s interval 与 visibilitychange 回前台共用；过�
     S.timerSec = remain; const e = $('[data-testid=island-timer]'); if (e) e.textContent = fmtDur(remain);
     const tr = $('[data-timer-remain]'); if (tr) tr.textContent = fmtDur(remain);
   }
+  if (navState) { const pr = navProgress(navState.plan, Date.now() - navState.startedAt);
+    if (pr.done) { const nm = placeById(navState.plan.placeId)!.name; endNav('arrived'); render(); toast(`已到达${nm}（模拟）`); blip(settings.sound, 880); return; }
+    if (pr.stepIdx !== navState.lastStep) { navState.lastStep = pr.stepIdx; // 跳步只播当前步一次，不补播
+      announce('nav:step:' + navState.startedAt + ':' + pr.stepIdx, navState.plan.steps[pr.stepIdx]!.text); }
+    const islN = $('[data-testid=island-nav]'); if (islN && S.islandMode === 'nav' && S.overlay !== 'island') islN.textContent = navIslandText(); // 只改文本节点
+    const st = $('[data-nav-step]'); if (st) st.textContent = navState.plan.steps[pr.stepIdx]!.text;
+    const rm = $('[data-nav-remain]'); if (rm) rm.textContent = fmtDistance(pr.remainM);
+    const bar = $('[data-nav-bar]'); if (bar) bar.style.width = Math.min(100, Math.max(0, (1 - pr.remainM / navState.plan.total) * 100)) + '%';
+    $$('[data-nav-step-item]').forEach((el, i) => { const on = i === pr.stepIdx; el.classList.toggle('nav-cur', on); if (on) el.setAttribute('aria-current', 'step'); else el.removeAttribute('aria-current'); });
+  }
   if (callMeta && callStartedAt) { S.callSec = Math.max(0, Math.floor((Date.now() - callStartedAt) / 1000));
     const isl = $('[data-island]'); if (isl && S.islandMode === 'call' && S.overlay !== 'island') isl.innerHTML = islandLabel();
     const ct = $('[data-call-time]'); if (ct) ct.textContent = fmtDur(S.callSec); } // 按选择器重查，不持旧节点
@@ -786,12 +861,14 @@ function removeNotif(id: string) {
     render();
   } });
 }
-function refreshIsland() { // 只读状态重算：录制 > 计时器 > 音乐(播放中) > 空闲；手动 nav/call 不被普通开关清掉，暂停时音乐让位而非硬写 idle
+function refreshIsland(keepManual = false) { // 单点优先级全序：录制 > 通话 > 计时(含暂停占岛) > 导航(活动路线) > 音乐(播放中) > 手动占位(idle/music/nav未开始)
   if (S.cc.rec) S.islandMode = 'record';
+  else if (callMeta) S.islandMode = 'call';
   else if (S.cc.timer) S.islandMode = 'timer';
-  else if (S.music.playing) { if (S.islandMode !== 'nav' && S.islandMode !== 'call') S.islandMode = 'music'; }
-  else if (callMeta) S.islandMode = 'call'; // 录制/计时结束让位回通话，而非硬 idle
-  else if (S.islandMode === 'record' || S.islandMode === 'timer' || S.islandMode === 'music') S.islandMode = 'idle';
+  else if (navState) S.islandMode = 'nav';
+  else if (S.music.playing) { if (S.islandMode !== 'nav') S.islandMode = 'music'; } // nav 占位手动保留，音乐继续播
+  else if (S.islandMode === 'record' || S.islandMode === 'timer' || S.islandMode === 'call' || (S.islandMode === 'music' && !keepManual)) S.islandMode = 'idle';
+  // nav 无路线=占位态保留；music 仅手动滑入保留，暂停回落 idle（round5 语义）
 }
 function requestIslandMode(mode: typeof S.islandMode) { // 滑切与模式按钮统一入口：离开副作用模式先清理，显示仍过优先级 record>timer
   const prev = S.islandMode;
@@ -799,12 +876,13 @@ function requestIslandMode(mode: typeof S.islandMode) { // 滑切与模式按钮
     if (prev === 'record' && S.cc.rec) { S.cc.rec = false; recStartedAt = 0; announce('record:stopped', '录制已停止'); }
     if (prev === 'timer' && S.cc.timer) stopTimer();
     if (prev === 'call') endCallCore(); // 滑切/按钮离开通话=挂断并记录（幂等）
+    if (prev === 'nav' && navState) endNav('ended'); // 滑切离开导航=放弃路线；切 App 不走这里，导航后台继续
   }
   if (mode === 'timer' && !S.cc.timer) startTimer(300);
   if (mode === 'record' && !S.cc.rec) { S.cc.rec = true; recStartedAt = Date.now(); }
   if (mode === 'call' && prev !== 'call') { callStartedAt = Date.now(); S.callSec = 0; if (!callMeta) callMeta = { number: '模拟通话' }; }
-  S.islandMode = mode;
-  if (S.cc.rec) S.islandMode = 'record'; else if (S.cc.timer) S.islandMode = 'timer'; // 优先级覆盖手动请求，announce 只播实际显示（render 内）
+  S.islandMode = mode; // nav 无路线进入占位态（不造假路线、不自动开始）；有路线滑入即显示真实进度
+  refreshIsland(true); // 优先级覆盖手动请求，announce 只播实际显示（render 内）
   render();
 }
 let resetOpen = false; let resetTriggerSel = '';
@@ -1045,9 +1123,9 @@ function closeResetDialog() {
   (resetTriggerSel ? $(resetTriggerSel) : null)?.focus(); // 触发按钮重建后按选择器重查
 }
 function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏，逐项列清单必然漏
-  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls', 'alarms', 'mail'].forEach(k => store.remove('phone18:' + k));
+  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls', 'alarms', 'mail', 'maps'].forEach(k => store.remove('phone18:' + k));
   pendingReplies.forEach(h => clearTimeout(h)); pendingReplies.clear(); // reset 后旧回复不复活
-  S.threads = defaultThreads(); S.mails = defaultMails(); mailFolder = 'inbox'; mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; mailQuery = ''; lastMailSendAt = 0; S.calls = []; S.alarms = [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]; sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] }; alarmDraft = { time: '', label: '' }; stopTimer(); msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
+  S.threads = defaultThreads(); S.mails = defaultMails(); S.maps = { favs: [], recents: [] }; navState = null; mapQuery = ''; mapCat = '全部'; mapSel = 'park'; mapMode = 'walk'; mailFolder = 'inbox'; mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; mailQuery = ''; lastMailSendAt = 0; S.calls = []; S.alarms = [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]; sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] }; alarmDraft = { time: '', label: '' }; stopTimer(); msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
   Object.assign(settings, { theme: 'light', speed: 1, reduced: systemReduced(), reducedManual: false, sound: true });
   S.notifs = defaultNotifs(); S.notes = defaultNotes();
   S.gallery = { count: 12, favs: [1, 4], shots: 0, deleted: [], meta: {} }; galView = -1; galZoom = 1; galSel.clear(); galSelect = false;
@@ -1410,6 +1488,25 @@ function bindApps(root: HTMLElement) {
   };
   $('[data-mail-archive]', root)?.addEventListener('click', () => mailLeaveDetail('archive'));
   $('[data-mail-del]', root)?.addEventListener('click', () => mailLeaveDetail('delete'));
+  // maps（搜索局部更新不整页 render；收藏/最近持久化；导航离开 App 继续）
+  const bindMapRows = (scope: ParentNode) => {
+    $$('[data-map-place]', scope).forEach(b => b.addEventListener('click', () => { mapSel = b.dataset.mapPlace!; render(); }));
+    $$('[data-map-fav]', scope).forEach(b => b.addEventListener('click', () => { const id = b.dataset.mapFav!;
+      S.maps.favs = S.maps.favs.includes(id) ? S.maps.favs.filter(x => x !== id) : [...S.maps.favs, id].slice(0, 6);
+      render(); toast(S.maps.favs.includes(id) ? `已收藏${placeById(id)!.name}` : `已取消收藏${placeById(id)!.name}`); }));
+  };
+  const bindMapMeta = (scope: ParentNode) => { $('[data-map-clear-search]', scope)?.addEventListener('click', () => {
+    mapQuery = ''; render(); $<HTMLInputElement>('[data-map-search]')?.focus(); }); };
+  bindMapRows(root); bindMapMeta(root);
+  $$('[data-map-cat]', root).forEach(b => b.addEventListener('click', () => { mapCat = b.dataset.mapCat!; render(); }));
+  $$('[data-map-mode]', root).forEach(b => b.addEventListener('click', () => { mapMode = b.dataset.mapMode as TravelMode; render(); }));
+  $$('[data-map-start]', root).forEach(b => b.addEventListener('click', () => startNav(b.dataset.mapStart!)));
+  $$('[data-end-nav]', root).forEach(b => b.addEventListener('click', () => { if (endNav('ended')) { S.overlay = ''; render(); toast('导航已结束'); } }));
+  $<HTMLInputElement>('[data-map-search]', root)?.addEventListener('input', e => {
+    mapQuery = (e.target as HTMLInputElement).value; // 只局部更新列表/计数，不丢焦点
+    const list = $('[data-map-list]'); if (list) { list.innerHTML = mapListHTML(); bindMapRows(list); }
+    const meta = $('[data-map-meta]'); if (meta) { meta.innerHTML = mapMetaHTML(); bindMapMeta(meta); }
+  });
   // generic mock
   let mockCount = 0;
   $('[data-mock-act]', root)?.addEventListener('click', e => {
@@ -1552,6 +1649,11 @@ export function init() {
       mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; render();
       (backId ? $(`[data-mail-open="${backId}"]`) : $('[data-testid="mail-new"]'))?.focus();
       if (dirty) toast('邮件草稿已丢弃');
+      return; }
+    if (e.key === 'Escape' && S.screen === 'app' && S.app === 'maps') {
+      const ae0 = document.activeElement as HTMLElement | null;
+      if (ae0?.dataset && 'mapSearch' in ae0.dataset) { if (mapQuery) { mapQuery = ''; render(); $<HTMLInputElement>('[data-map-search]')?.focus(); } else ae0.blur(); return; }
+      if (navState && endNav('ended')) { render(); toast('导航已结束'); }
       return; }
     const ae = document.activeElement as HTMLElement | null;
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
