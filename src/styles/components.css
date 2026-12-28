@@ -38,7 +38,7 @@ textarea.field{min-height:150px;resize:vertical;line-height:1.6}
 .sheet{position:absolute;left:10px;right:10px;top:64px;z-index:95;border-radius:34px;padding:18px;color:var(--text);max-height:82%;overflow-y:auto;animation:rise var(--dur) var(--spring) both}
 .cc-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
 .cc-tile{border-radius:24px;background:var(--surface2);border:1px solid var(--line);min-height:76px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;font-size:12px;padding:8px 2px}
-.cc-tile .g{font-size:23px}.cc-tile[aria-pressed=true]{background:var(--accent);color:#fff}
+.cc-tile .g{font-size:23px}.cc-tile small{font-size:10px;opacity:.75;line-height:1}.cc-tile[aria-pressed=true]{background:var(--accent);color:#fff}
 input[type=range]{width:100%;accent-color:var(--accent);height:44px}
 /* camera */
 .viewfinder{margin:0 14px;border-radius:28px;overflow:hidden;position:relative;aspect-ratio:3/4;background:#000}

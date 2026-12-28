@@ -32,7 +32,7 @@ const S = {
   screen: 'lock', app: '', unlocked: false, overlay: '' as '' | 'control' | 'notifs' | 'switcher' | 'island' | 'search',
   homePage: 0, jiggle: false, islandMode: 'idle' as 'idle' | 'music' | 'timer' | 'record' | 'nav' | 'call',
   notifs: loadJSON<Notif[]>(store, 'phone18:notifications', defaultNotifs()),
-  cc: loadJSON(store, 'phone18:control-center', { wifi: true, bt: true, flight: false, focus: false, torch: false, timer: false, rec: false, bright: 72, vol: 46 }),
+  cc: loadJSON(store, 'phone18:control-center', { wifi: true, bt: true, flight: false, focus: false, torch: false, timer: false, rec: false, bright: 72, vol: 46, flightSaved: null as null | { wifi: boolean; bt: boolean }, flightOverride: {} as { wifi?: boolean; bt?: boolean } }),
   gallery: loadJSON(store, 'phone18:gallery', { count: 12, favs: [1, 4] as number[], shots: 0 }),
   notes: loadJSON<Note[]>(store, 'phone18:notes', defaultNotes()),
   events: loadJSON<CalEvent[]>(store, 'phone18:calendar', [{ id: 'e1', date: new Date().toISOString().slice(0, 10), title: '设计评审 15:00' }]),
@@ -48,6 +48,8 @@ const CITIES: Record<string, { temp: number; cond: string; icon: string; kind: s
   '嘉兴': { temp: 18, cond: '晴间多云', icon: '⛅', kind: 'sun' }, '杭州': { temp: 16, cond: '小雨', icon: '🌧️', kind: 'rain' },
   '上饶': { temp: 20, cond: '晴', icon: '☀️', kind: 'sun' }, '哈尔滨': { temp: -6, cond: '小雪', icon: '🌨️', kind: 'snow' },
 };
+S.cc.flightSaved ??= null; S.cc.flightOverride ??= {}; S.cc.rec = false; // 录制不跨会话恢复，避免幽灵录制
+let recStartedAt = 0;
 let timers: number[] = []; let rafCleanup: (() => void) | null = null; let trapCleanup: (() => void) | null = null;
 let triggerSel = ''; let pendingFocus = false; let pendingRestore = false;
 const every = (ms: number, fn: () => void) => { const t = window.setInterval(fn, ms); timers.push(t); return t; };
@@ -86,7 +88,7 @@ function islandLabel() {
   switch (S.islandMode) {
     case 'music': return `<span class="disc"></span><span>${esc(t.title)}</span><span class="bars"><i style="height:8px"></i><i style="height:14px;animation-delay:.15s"></i><i style="height:10px;animation-delay:.3s"></i></span>`;
     case 'timer': return `<span>⏱️</span><span data-testid="island-timer">${Math.floor(S.timerSec / 60)}:${String(S.timerSec % 60).padStart(2, '0')}</span>`;
-    case 'record': return `<span style="color:#ff453a">●</span><span>录音中</span>`;
+    case 'record': { const sec = recStartedAt ? Math.floor((Date.now() - recStartedAt) / 1000) : 0; return `<span style="color:#ff453a">●</span><span data-testid="island-rec">录制中 ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}</span>`; }
     case 'nav': return `<span>⬆️</span><span>300 米后右转</span>`;
     case 'call': return `<span>📞</span><span>通话 ${Math.floor(S.callSec / 60)}:${String(S.callSec % 60).padStart(2, '0')}</span>`;
     default: return `<span style="opacity:.85">●</span>`;
@@ -107,7 +109,7 @@ function lockHTML() {
     <div style="font-size:21px" aria-hidden="true">${S.unlocked ? '🔓' : '🔒'}</div>
     <div class="date">${todayStr()}</div><div class="clock" data-testid="lock-clock">${nowTime()}</div>
     <div class="wx">${CITIES[S.weatherCity]!.icon} ${S.weatherCity} ${CITIES[S.weatherCity]!.temp}° · ${CITIES[S.weatherCity]!.cond}</div>
-    <div data-testid="lock-notifs">${S.notifs.slice(0, 3).map(n => `<button class="notif glass rise" data-open-notifs aria-label="通知 ${esc(n.title)}，打开通知中心">${notifInner(n)}</button>`).join('') || '<p class="muted" style="color:#fff">没有新通知</p>'}</div>
+    <div data-testid="lock-notifs">${S.cc.focus ? `<button class="notif glass rise" data-open-notifs data-testid="focus-summary" aria-label="专注模式，${S.notifs.length} 条通知已静默，打开通知中心查看"><span class="ic">🌙</span><span style="flex:1"><b>专注模式</b><span class="notif-body">${S.notifs.length} 条通知已静默，仍可在通知中心查看</span></span></button>` : S.notifs.slice(0, 3).map(n => `<button class="notif glass rise" data-open-notifs aria-label="通知 ${esc(n.title)}，打开通知中心">${notifInner(n)}</button>`).join('') || '<p class="muted" style="color:#fff">没有新通知</p>'}</div>
     <div class="lock-actions"><button class="round-btn glass ${S.cc.torch ? 'on' : ''}" data-lock-act="torch" aria-pressed="${S.cc.torch}" aria-label="手电筒${S.cc.torch ? '（已打开）' : ''}">🔦</button>
     <button class="round-btn glass" data-lock-act="camera" aria-label="打开相机">📷</button></div>
     <button class="unlock-hint" data-unlock data-testid="unlock">向上滑动解锁 ⌃</button></div></div>`;
@@ -129,21 +131,24 @@ function appHead(title: string, extra = '') {
 }
 function overlayHTML() {
   if (S.overlay === 'control') {
-    const t = (k: string, icon: string, label: string) => `<button class="cc-tile" data-cc="${k}" aria-pressed="${Boolean((S.cc as Record<string, unknown>)[k])}" data-testid="cc-${k}"><span class="g">${icon}</span>${label}</button>`;
+    const t = (k: string, icon: string, label: string) => { const on = Boolean((S.cc as Record<string, unknown>)[k]);
+      const st = k === 'timer' ? (on ? '计时中' : '未运行') : k === 'rec' ? (on ? '录制中' : '未运行') : (on ? '开' : '关');
+      return `<button class="cc-tile" data-cc="${k}" aria-pressed="${on}" aria-label="${label}，${st}" data-testid="cc-${k}"><span class="g">${icon}</span>${label}<small data-cc-state>${st}</small></button>`; };
     return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-modal="true" aria-label="控制中心" data-testid="control-center">
       <h3 style="margin:2px 0 14px">控制中心</h3><div class="cc-grid">
       ${t('flight', '✈️', '飞行模式')}${t('wifi', '📶', 'Wi-Fi')}${t('bt', '🛜', '蓝牙')}${t('focus', '🌙', '专注模式')}
-      ${t('torch', '🔦', '手电筒')}${t('timer', '⏱️', '计时器')}${t('rec', '⏺️', '屏幕录制')}${t('music-cc', '🎵', '音乐')}</div>
-      <label class="rowline">☀️ 亮度 <b data-bright-val>${S.cc.bright}%</b></label>
-      <input type="range" min="5" max="100" value="${S.cc.bright}" data-bright aria-label="亮度">
-      <label class="rowline">🔊 音量 <b data-vol-val>${S.cc.vol}%</b></label>
-      <input type="range" min="0" max="100" value="${S.cc.vol}" data-vol aria-label="音量">
+      ${t('torch', '🔦', '手电筒')}${t('timer', '⏱️', '计时器')}${t('rec', '⏺️', '屏幕录制')}<button class="cc-tile" data-cc="music-cc" aria-label="打开音乐" data-testid="cc-music-cc"><span class="g">🎵</span>音乐<small>打开 ›</small></button></div>
+      <label class="rowline" for="cc-bright">☀️ 亮度 <b data-bright-val>${S.cc.bright}%</b></label>
+      <input type="range" id="cc-bright" min="5" max="100" value="${S.cc.bright}" data-bright aria-label="亮度" aria-valuetext="${S.cc.bright}%">
+      <label class="rowline" for="cc-vol">🔊 音量 <b data-vol-val>${S.cc.vol}%</b></label>
+      <input type="range" id="cc-vol" min="0" max="100" value="${S.cc.vol}" data-vol aria-label="音量" aria-valuetext="${S.cc.vol}%">
       <div class="card" style="margin:10px 0 0"><b>${esc(TRACKS[S.music.track]!.title)}</b><p class="muted">${S.music.playing ? '正在播放' : '已暂停'} · ${esc(TRACKS[S.music.track]!.artist)}</p>
       <button class="primary" data-cc-play>${S.music.playing ? '⏸ 暂停' : '▶ 播放'}</button></div></div>`;
   }
   if (S.overlay === 'notifs') return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-modal="true" aria-label="通知中心" data-testid="notification-center">
     <div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0">通知中心</h3>
     ${S.notifs.length ? '<button data-clear-all>清除全部</button>' : ''}</div>
+    ${S.cc.focus ? '<p class="muted" data-testid="focus-banner" style="margin:8px 0">🌙 专注模式开启中：通知已静默，仍在此处全量查看</p>' : ''}
     ${S.notifs.length ? S.notifs.map(n => notifCard(n, true)).join('') : '<div class="empty" data-testid="notif-empty">🎉<br>没有新通知</div>'}</div>`;
   if (S.overlay === 'switcher') return `<div class="switcher" role="dialog" aria-modal="true" aria-label="多任务" data-testid="app-switcher"><div class="cards">
     ${S.recent.map(id => { const a = appById(id)!; return `<div class="taskcard spot" data-task="${id}">${tile(a.hue, a.icon)}<b style="font-size:21px">${a.name}</b>
@@ -326,7 +331,8 @@ function startLoops() {
       if (S.islandMode !== 'music') { S.islandMode = 'music'; const isl = $('[data-island]'); if (isl) isl.innerHTML = islandLabel(); }
       persist();
     }
-    if (S.islandMode === 'timer' && S.timerSec > 0) { S.timerSec--; const e = $('[data-testid=island-timer]'); if (e) e.textContent = `${Math.floor(S.timerSec / 60)}:${String(S.timerSec % 60).padStart(2, '0')}`; }
+    if (S.cc.rec && recStartedAt) { const e = $('[data-testid=island-rec]'); if (e) { const sec = Math.floor((Date.now() - recStartedAt) / 1000); e.textContent = `录制中 ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; } }
+    if (S.cc.timer && S.timerSec > 0) { S.timerSec--; if (S.timerSec === 0) { S.cc.timer = false; refreshIsland(); render(); toast('计时器时间到'); return; } const e = $('[data-testid=island-timer]'); if (e) e.textContent = `${Math.floor(S.timerSec / 60)}:${String(S.timerSec % 60).padStart(2, '0')}`; }
     if (S.islandMode === 'call') { S.callSec++; const isl = $('[data-island]'); if (isl && S.overlay !== 'island') isl.innerHTML = islandLabel(); }
   });
   const canvas = $<HTMLCanvasElement>('#cam-canvas');
@@ -368,6 +374,11 @@ function removeNotif(id: string) {
     if (at >= 0) S.notifs.splice(at + 1, 0, gone!); else S.notifs.unshift(gone!);
     render();
   } });
+}
+function refreshIsland() { // 优先级：录制 > 计时器 > 音乐(播放中) > 空闲；手动 nav/call 不被普通开关清掉
+  if (S.cc.rec) S.islandMode = 'record';
+  else if (S.cc.timer) S.islandMode = 'timer';
+  else if (S.islandMode === 'record' || S.islandMode === 'timer') S.islandMode = S.music.playing ? 'music' : 'idle';
 }
 function bind() {
   const root = document.getElementById('app')!;
@@ -421,22 +432,31 @@ function bind() {
     S.islandMode = modes[(i + (d === 'left' ? 1 : modes.length - 1)) % modes.length]!; render();
   });
   $$('[data-close-overlay]', root).forEach(b => b.addEventListener('click', () => setOverlay('')));
-  $$('[data-island-mode]', root).forEach(b => b.addEventListener('click', () => { S.islandMode = b.dataset.islandMode as typeof S.islandMode; if (S.islandMode === 'call') S.callSec = 0; render(); }));
+  $$('[data-island-mode]', root).forEach(b => b.addEventListener('click', () => { S.islandMode = b.dataset.islandMode as typeof S.islandMode; if (S.islandMode === 'call') S.callSec = 0; if (S.islandMode === 'timer') S.cc.timer = true; if (S.islandMode === 'record' && !recStartedAt) recStartedAt = Date.now(); render(); }));
   $('[data-open-island]', root)?.addEventListener('click', () => setOverlay('island'));
   $('[data-timer-reset]', root)?.addEventListener('click', () => { S.timerSec = 300; render(); });
   // control center
+  const CC_NAMES: Record<string, string> = { flight: '飞行模式', wifi: 'Wi-Fi', bt: '蓝牙', focus: '专注模式', torch: '手电筒', timer: '计时器', rec: '屏幕录制' };
   $$('[data-cc]', root).forEach(b => b.addEventListener('click', () => {
     const k = b.dataset.cc!;
     if (k === 'music-cc') { S.overlay = ''; openApp('music'); return; }
-    (S.cc as Record<string, unknown>)[k] = !(S.cc as Record<string, unknown>)[k];
-    if (k === 'timer' && S.cc.timer) { S.islandMode = 'timer'; S.timerSec = 300; }
-    if (k === 'flight' && S.cc.flight) S.cc.wifi = false;
-    blip(settings.sound, 540); render();
+    const cc = S.cc as unknown as Record<string, unknown>;
+    cc[k] = !cc[k]; const on = Boolean(cc[k]); let msg = `${CC_NAMES[k]}已${on ? '打开' : '关闭'}`;
+    if (k === 'flight' && on) { S.cc.flightSaved = { wifi: S.cc.wifi, bt: S.cc.bt }; S.cc.flightOverride = {}; S.cc.wifi = false; S.cc.bt = false; msg = '飞行模式已打开（Wi-Fi、蓝牙已关闭）'; }
+    if (k === 'flight' && !on) { const sv = S.cc.flightSaved, ov = S.cc.flightOverride;
+      if (sv) { S.cc.wifi = ov.wifi ?? sv.wifi; S.cc.bt = ov.bt ?? sv.bt; } S.cc.flightSaved = null; S.cc.flightOverride = {}; msg = '飞行模式已关闭，Wi-Fi/蓝牙已恢复'; }
+    if ((k === 'wifi' || k === 'bt') && S.cc.flight) S.cc.flightOverride[k] = on;
+    if (k === 'timer' && on) S.timerSec = 300;
+    if (k === 'rec' && on) { recStartedAt = Date.now(); msg = '屏幕录制已开始（模拟）'; }
+    if (k === 'rec' && !on) { const sec = recStartedAt ? Math.floor((Date.now() - recStartedAt) / 1000) : 0; recStartedAt = 0; msg = `录制已结束，共 ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}（模拟，未保存文件）`; }
+    if (k === 'focus') msg = on ? '专注模式已打开，通知已静默' : '专注模式已关闭';
+    refreshIsland(); blip(settings.sound, 540); render(); toast(msg);
   }));
   const bright = $<HTMLInputElement>('[data-bright]', root);
-  bright?.addEventListener('input', () => { S.cc.bright = Number(bright.value); $('[data-bright-val]')!.textContent = bright.value + '%'; screen.style.filter = `brightness(${0.55 + S.cc.bright / 100 * 0.55})`; persist(); });
+  bright?.addEventListener('input', () => { S.cc.bright = Number(bright.value); bright.setAttribute('aria-valuetext', bright.value + '%'); $('[data-bright-val]')!.textContent = bright.value + '%'; screen.style.filter = `brightness(${0.55 + S.cc.bright / 100 * 0.55})`; persist(); });
   const vol = $<HTMLInputElement>('[data-vol]', root);
-  vol?.addEventListener('input', () => { S.cc.vol = Number(vol.value); $('[data-vol-val]')!.textContent = vol.value + '%'; persist(); });
+  vol?.addEventListener('input', () => { S.cc.vol = Number(vol.value); vol.setAttribute('aria-valuetext', vol.value + '%'); $('[data-vol-val]')!.textContent = vol.value + '%'; persist(); });
+  vol?.addEventListener('change', () => { if (S.cc.vol > 0) blip(settings.sound, 320 + S.cc.vol * 6); });
   $$('[data-cc-play]', root).forEach(b => b.addEventListener('click', togglePlay));
   // notifications
   $$('[data-clear-notif]', root).forEach(b => b.addEventListener('click', () => removeNotif(b.dataset.clearNotif!)));
@@ -620,7 +640,7 @@ function bindApps(root: HTMLElement) {
     mockCount++; const c = $('[data-mock-count]'); if (c) c.textContent = `已互动 ${mockCount} 次`;
     (e.currentTarget as HTMLElement).classList.add('pop'); blip(settings.sound, 760);
   });
-  $('[data-start-timer]', root)?.addEventListener('click', () => { S.islandMode = 'timer'; S.timerSec = 300; render(); toast('计时器已开始，灵动岛显示倒计时'); });
+  $('[data-start-timer]', root)?.addEventListener('click', () => { S.cc.timer = true; S.timerSec = 300; refreshIsland(); render(); toast('计时器已开始，灵动岛显示倒计时'); });
   $('[data-start-call]', root)?.addEventListener('click', () => { S.islandMode = 'call'; S.callSec = 0; render(); toast('模拟通话中（不拨打真实电话）'); });
 }
 

@@ -246,3 +246,51 @@ test('round1: torch pressed, sheet focus trap+restore, notif swipe-clear+undo', 
   await expect(page.locator('[data-notif]')).toHaveCount(3);
   await page.keyboard.press('Escape');
 });
+
+test('round2 CC: flight save/override/restore, focus summary, rec>timer island, tile state text, slider a11y', async ({ page }) => {
+  await unlock(page);
+  await page.getByRole('button', { name: '打开控制中心' }).click();
+  // tile state text + music is nav not toggle
+  await expect(page.getByTestId('cc-wifi')).toContainText('开');
+  await expect(page.getByTestId('cc-music-cc')).not.toHaveAttribute('aria-pressed', /.*/);
+  await expect(page.getByTestId('cc-music-cc')).toHaveAttribute('aria-label', '打开音乐');
+  // flight on: wifi+bt off, merged toast
+  await page.getByTestId('cc-flight').click();
+  await expect(page.getByTestId('cc-wifi')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByTestId('cc-bt')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('.toast')).toContainText('飞行模式已打开（Wi-Fi、蓝牙已关闭）');
+  // manual override wifi on then off again -> stays off after flight exit; bt restores on
+  await page.getByTestId('cc-wifi').click();
+  await expect(page.getByTestId('cc-wifi')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('cc-wifi').click();
+  await page.getByTestId('cc-flight').click();
+  await expect(page.getByTestId('cc-wifi')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByTestId('cc-bt')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('cc-wifi').click(); // restore wifi for cleanliness
+  // slider label + valuetext
+  await expect(page.locator('label[for="cc-vol"]')).toBeVisible();
+  await page.locator('[data-vol]').fill('60');
+  await expect(page.locator('[data-vol]')).toHaveAttribute('aria-valuetext', '60%');
+  // rec > timer priority; closing rec falls back to timer, closing timer -> idle
+  await page.getByTestId('cc-timer').click();
+  await expect(page.getByTestId('island')).toContainText('5:00');
+  await page.getByTestId('cc-rec').click();
+  await expect(page.getByTestId('cc-rec')).toContainText('录制中');
+  await expect(page.getByTestId('island')).toContainText('录制中');
+  await page.getByTestId('cc-timer').click(); // timer off while recording: island stays record
+  await expect(page.getByTestId('island')).toContainText('录制中');
+  await page.getByTestId('cc-timer').click(); // timer back on under rec
+  await page.getByTestId('cc-rec').click(); // rec off -> back to timer, toast duration
+  await expect(page.locator('.toast')).toContainText('录制已结束');
+  await expect(page.getByTestId('island')).toContainText(/4:5\d|5:00/);
+  await page.getByTestId('cc-timer').click();
+  // focus: lock summary, notif center banner + full list
+  await page.getByTestId('cc-focus').click();
+  await page.keyboard.press('Escape');
+  await page.locator('[data-go-lock]').click();
+  await expect(page.getByTestId('focus-summary')).toContainText('条通知已静默，仍可在通知中心查看');
+  await page.getByTestId('focus-summary').click();
+  await expect(page.getByTestId('focus-banner')).toBeVisible();
+  await expect(page.locator('[data-notif]')).toHaveCount(3);
+  await page.keyboard.press('Escape');
+});
