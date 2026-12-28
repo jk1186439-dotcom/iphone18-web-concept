@@ -1,0 +1,2 @@
+let ctx:AudioContext|null=null;
+export function blip(enabled:boolean,freq=660){ if(!enabled) return; try{ ctx??=new AudioContext(); const o=ctx.createOscillator(),g=ctx.createGain(); o.frequency.value=freq; g.gain.setValueAtTime(.06,ctx.currentTime); g.gain.exponentialRampToValueAtTime(.001,ctx.currentTime+.15); o.connect(g).connect(ctx.destination); o.start(); o.stop(ctx.currentTime+.16);}catch{} }

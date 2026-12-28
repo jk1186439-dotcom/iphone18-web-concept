@@ -1,0 +1,1 @@
+export function ripple(e:PointerEvent,host:HTMLElement){ const r=host.getBoundingClientRect(),s=document.createElement('span'); s.className='ripple'; s.style.left=(e.clientX-r.left)+'px'; s.style.top=(e.clientY-r.top)+'px'; host.append(s); setTimeout(()=>s.remove(),650); }

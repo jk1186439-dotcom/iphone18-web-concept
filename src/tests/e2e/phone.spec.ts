@@ -1,0 +1,202 @@
+import { test, expect, type Page } from '@playwright/test';
+
+let errors: string[] = [];
+test.beforeEach(async ({ page }) => {
+  errors = [];
+  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  page.on('pageerror', e => errors.push(String(e)));
+  page.on('response', r => { if (r.status() >= 400) errors.push(`${r.status()} ${r.url()}`); });
+  await page.goto('#/lock');
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await expect(page.getByTestId('lock-screen')).toBeVisible();
+});
+test.afterEach(() => { expect(errors, errors.join('\n')).toEqual([]); });
+
+async function unlock(page: Page) {
+  await page.getByTestId('unlock').click();
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+}
+async function openApp(page: Page, id: string) {
+  // ensure home
+  if (!(await page.getByTestId('home-screen').isVisible().catch(() => false))) {
+    await page.getByTestId('homebar').click();
+  }
+  const icon = page.getByTestId(`app-${id}`);
+  if (!(await icon.isVisible().catch(() => false))) {
+    // page 2 apps: swipe left on pages area
+    const box = await page.locator('#pages').boundingBox();
+    if (box) {
+      await page.mouse.move(box.x + box.width * 0.8, box.y + 120);
+      await page.mouse.down(); await page.mouse.move(box.x + box.width * 0.2, box.y + 120, { steps: 8 }); await page.mouse.up();
+    }
+  }
+  await icon.click();
+}
+
+test('lock -> unlock -> home with >=16 apps, dock, page swipe', async ({ page }) => {
+  await expect(page.getByTestId('lock-clock')).toBeVisible();
+  await expect(page.getByTestId('island')).toBeVisible();
+  await unlock(page);
+  const ids = await page.$$eval('[data-app]', els => [...new Set(els.map(e => (e as HTMLElement).dataset.app))]);
+  expect(ids.length).toBeGreaterThanOrEqual(16);
+  await expect(page.getByTestId('dock-browser')).toBeVisible();
+  const box = await page.locator('#pages').boundingBox();
+  await page.mouse.move(box!.x + box!.width * 0.8, box!.y + 140);
+  await page.mouse.down(); await page.mouse.move(box!.x + box!.width * 0.15, box!.y + 140, { steps: 10 }); await page.mouse.up();
+  await expect(page.getByTestId('app-clock')).toBeVisible();
+});
+
+test('camera shutter adds gallery photo; gallery viewer zoom/fav', async ({ page }) => {
+  await unlock(page); await openApp(page, 'camera');
+  await expect(page.getByTestId('app-camera')).toBeVisible();
+  await expect(page.getByTestId('shot-count')).toContainText('已拍 0');
+  await page.getByTestId('shutter').click();
+  await expect(page.getByTestId('shot-count')).toContainText('已拍 1');
+  await page.getByTestId('homebar').click(); await openApp(page, 'gallery');
+  await expect(page.getByTestId('app-gallery')).toContainText('13 张');
+  await page.locator('[data-gal="2"]').click();
+  await expect(page.getByTestId('gallery-viewer')).toBeVisible();
+  await page.locator('[data-gal-zoom]').click();
+  await expect(page.locator('[data-gal-zoom]')).toContainText('1.75x');
+  await page.locator('[data-gal-fav]').click();
+  await expect(page.locator('[data-gal-fav]')).toContainText('❤️');
+  await page.locator('[data-gal-back]').click();
+  await page.locator('[data-gal-select]').click();
+  await page.locator('[data-gal="0"]').click(); await page.locator('[data-gal="1"]').click();
+  await expect(page.getByTestId('gal-sel-count')).toHaveText('2');
+});
+
+test('settings themes/speed/reduced persist after reload', async ({ page }) => {
+  await unlock(page); await openApp(page, 'settings');
+  await page.getByTestId('theme-dark').click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.locator('.appview [data-speed="1.5"]').click();
+  await page.locator('.appview [data-set-toggle="reduced"]').click();
+  await page.reload();
+  await expect(page.getByTestId('app-settings')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('html')).toHaveClass(/reduced/);
+  await page.getByTestId('theme-glass').click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'glass');
+  await page.getByTestId('theme-oled').click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'oled');
+  await page.getByTestId('theme-light').click();
+});
+
+test('music play advances, pause stops, next resets', async ({ page }) => {
+  await unlock(page); await openApp(page, 'music');
+  const pos = () => page.evaluate(() => (window as any).__PHONE_STATE__.music.pos as number);
+  const before = await pos();
+  await page.getByTestId('play-btn').click();
+  await page.waitForTimeout(2300);
+  expect(await pos()).toBeGreaterThan(before);
+  await page.getByTestId('play-btn').click();
+  const p1 = await pos(); await page.waitForTimeout(1200);
+  expect(await pos()).toBe(p1);
+  await page.locator('[data-track="1"]').click();
+  expect(await pos()).toBe(0);
+  await expect(page.getByTestId('app-music')).toContainText('玻璃城市');
+});
+
+test('weather city switch changes temp; calendar add event', async ({ page }) => {
+  await unlock(page); await openApp(page, 'weather');
+  await expect(page.locator('[data-temp]')).toHaveText('18');
+  await page.locator('[data-city="哈尔滨"]').click();
+  await expect(page.locator('[data-temp]')).toHaveText('-6');
+  await page.getByTestId('homebar').click(); await openApp(page, 'calendar');
+  await page.locator('[data-event-input]').fill('概念机发布会彩排');
+  await page.getByTestId('event-add').click();
+  await expect(page.getByTestId('app-calendar')).toContainText('概念机发布会彩排');
+});
+
+test('calculator ops, divide-by-zero, keyboard', async ({ page }) => {
+  await unlock(page); await openApp(page, 'calculator');
+  for (const k of ['7', '+', '8', '=']) await page.locator(`[data-calc="${k}"]`).click();
+  await expect(page.locator('[data-calc-out]')).toHaveText('15');
+  for (const k of ['C', '8', '÷', '0', '=']) await page.locator(`[data-calc="${k}"]`).click();
+  await expect(page.locator('[data-calc-out]')).toContainText('除数不能为零');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('9'); await page.keyboard.press('*'); await page.keyboard.press('6'); await page.keyboard.press('Enter');
+  await expect(page.locator('[data-calc-out]')).toHaveText('54');
+});
+
+test('notes create/save/delete/undo', async ({ page }) => {
+  await unlock(page); await openApp(page, 'notes');
+  await page.getByTestId('note-new').click();
+  await page.locator('[data-note-title]').fill('测试备忘');
+  await page.locator('[data-note-body]').fill('灵动岛交互记录');
+  await page.getByTestId('note-save').click();
+  await expect(page.getByTestId('app-notes')).toContainText('测试备忘');
+  await page.reload();
+  await expect(page.getByTestId('app-notes')).toContainText('测试备忘');
+  await page.locator('[data-note]').first().click();
+  await page.locator('[data-note-del]').click();
+  await expect(page.getByTestId('app-notes')).not.toContainText('测试备忘');
+  await page.locator('.toast button').click();
+  await expect(page.getByTestId('app-notes')).toContainText('测试备忘');
+});
+
+test('browser bookmark/back/tab', async ({ page }) => {
+  await unlock(page); await openApp(page, 'browser');
+  await page.locator('[data-b-bookmark="concept://design"]').click();
+  await expect(page.getByTestId('app-browser')).toContainText('设计实验室');
+  await page.locator('[data-b-back]').click();
+  await expect(page.getByTestId('app-browser')).toContainText('概念主页');
+  await page.locator('[data-b-tab="1"]').click();
+  await expect(page.getByTestId('app-browser')).toContainText('标签 2');
+});
+
+test('control center toggles+slider; notifications clear; island modes', async ({ page }) => {
+  await unlock(page);
+  await page.getByRole('button', { name: '打开控制中心' }).click();
+  await expect(page.getByTestId('control-center')).toBeVisible();
+  await page.getByTestId('cc-wifi').click();
+  await expect(page.getByTestId('cc-wifi')).toHaveAttribute('aria-pressed', 'false');
+  await page.locator('[data-bright]').fill('40');
+  await expect(page.locator('[data-bright-val]')).toHaveText('40%');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '打开通知中心' }).click();
+  await expect(page.getByTestId('notification-center')).toBeVisible();
+  await page.locator('[data-clear-all]').click();
+  await expect(page.getByTestId('notif-empty')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByTestId('island').click();
+  await expect(page.getByTestId('island-sheet')).toBeVisible();
+  await page.locator('[data-island-mode="timer"]').click();
+  await expect(page.getByTestId('island')).toContainText('5:00');
+  await page.keyboard.press('Escape');
+});
+
+test('app switcher close + resume; switch screens 20x', async ({ page }) => {
+  await unlock(page); await openApp(page, 'camera');
+  await page.locator('[data-open-switcher]').click();
+  await expect(page.getByTestId('app-switcher')).toBeVisible();
+  await page.locator('[data-close-task="weather"]').click();
+  await expect(page.locator('[data-task="weather"]')).toHaveCount(0);
+  await page.locator('[data-resume="music"]').click();
+  await expect(page.getByTestId('app-music')).toBeVisible();
+  for (let i = 0; i < 20; i++) {
+    await page.getByTestId('homebar').click();
+    await expect(page.getByTestId('home-screen')).toBeVisible();
+    await page.getByTestId('app-settings').click();
+    await expect(page.getByTestId('app-settings')).toBeVisible();
+  }
+});
+
+test('375px mobile no h-scroll; keyboard unlock; reset data', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.reload();
+  await expect(page.getByTestId('lock-screen')).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+  await page.getByTestId('unlock').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  const overflow2 = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow2).toBeLessThanOrEqual(0);
+  await page.getByTestId('app-settings').click();
+  await page.getByTestId('reset-data').click();
+  await page.locator('[data-confirm-reset]').click();
+  await expect(page.locator('.toast')).toContainText('已恢复初始数据');
+});

@@ -1,0 +1,586 @@
+import { APPS, appById } from './shell/registry';
+import { createStorage, loadJSON, saveJSON } from './lib/storage';
+import { parseRoute, routeHash } from './lib/router';
+import { calc, fmt } from './lib/calc';
+import { blip } from './lib/audio';
+import { watchFps, swipeDir } from './lib/perf';
+import { grad } from './lib/image';
+import { uid } from './lib/hash';
+import { toast } from './motion/toast';
+import { onSwipe, onLongPress } from './motion/gestures';
+import { progressPct } from './motion/progress';
+
+type Theme = 'light' | 'dark' | 'glass' | 'oled';
+interface Settings { theme: Theme; speed: number; reduced: boolean; sound: boolean }
+interface Notif { id: string; app: string; icon: string; hue: number; title: string; body: string; time: string }
+interface Note { id: string; title: string; body: string; updated: string }
+interface CalEvent { id: string; date: string; title: string }
+
+const store = createStorage();
+const settings: Settings = loadJSON(store, 'phone18:settings', { theme: 'light', speed: 1, reduced: matchMedia('(prefers-reduced-motion: reduce)').matches, sound: true });
+const defaultNotifs = (): Notif[] => [
+  { id: 'n1', app: '信息', icon: '💬', hue: 130, title: '小林', body: '概念机的新交互看了吗？灵动岛展开好丝滑', time: '刚刚' },
+  { id: 'n2', app: '日历', icon: '📅', hue: 0, title: '设计评审', body: '今天 15:00 · 带上最新原型', time: '12 分钟前' },
+  { id: 'n3', app: '天气', icon: '⛅', hue: 200, title: '嘉兴', body: '晴间多云，最高 18°，适合出门拍照', time: '1 小时前' },
+];
+const defaultNotes = (): Note[] => [
+  { id: 'note1', title: '概念机灵感', body: '灵动岛不只是状态显示，要让它成为正在发生的事。', updated: '今天' },
+  { id: 'note2', title: '周末清单', body: '去南湖拍一组照片，试试新相机的色彩。', updated: '昨天' },
+];
+const S = {
+  screen: 'lock', app: '', unlocked: false, overlay: '' as '' | 'control' | 'notifs' | 'switcher' | 'island' | 'search',
+  homePage: 0, jiggle: false, islandMode: 'idle' as 'idle' | 'music' | 'timer' | 'record' | 'nav' | 'call',
+  notifs: loadJSON<Notif[]>(store, 'phone18:notifications', defaultNotifs()),
+  cc: loadJSON(store, 'phone18:control-center', { wifi: true, bt: true, flight: false, focus: false, torch: false, timer: false, rec: false, bright: 72, vol: 46 }),
+  gallery: loadJSON(store, 'phone18:gallery', { count: 12, favs: [1, 4] as number[], shots: 0 }),
+  notes: loadJSON<Note[]>(store, 'phone18:notes', defaultNotes()),
+  events: loadJSON<CalEvent[]>(store, 'phone18:calendar', [{ id: 'e1', date: new Date().toISOString().slice(0, 10), title: '设计评审 15:00' }]),
+  music: loadJSON(store, 'phone18:music', { track: 0, pos: 24, playing: false }),
+  weatherCity: loadJSON(store, 'phone18:weather', { city: '嘉兴' }).city as string,
+  recent: ['camera', 'music', 'settings', 'weather'] as string[],
+  timerSec: 300, callSec: 0,
+};
+const TRACKS = [
+  { title: '湖面微光', artist: '概念乐队', dur: 214 }, { title: '玻璃城市', artist: 'Neon Parade', dur: 187 }, { title: '晚风电台', artist: '小满', dur: 243 },
+];
+const CITIES: Record<string, { temp: number; cond: string; icon: string; kind: string }> = {
+  '嘉兴': { temp: 18, cond: '晴间多云', icon: '⛅', kind: 'sun' }, '杭州': { temp: 16, cond: '小雨', icon: '🌧️', kind: 'rain' },
+  '上饶': { temp: 20, cond: '晴', icon: '☀️', kind: 'sun' }, '哈尔滨': { temp: -6, cond: '小雪', icon: '🌨️', kind: 'snow' },
+};
+let timers: number[] = []; let rafCleanup: (() => void) | null = null;
+const every = (ms: number, fn: () => void) => { const t = window.setInterval(fn, ms); timers.push(t); return t; };
+const later = (ms: number, fn: () => void) => { const t = window.setTimeout(fn, ms); timers.push(t); return t; };
+function cleanup() { timers.forEach(t => { clearInterval(t); clearTimeout(t); }); timers = []; rafCleanup?.(); rafCleanup = null; }
+const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s);
+const $$ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => [...r.querySelectorAll<T>(s)];
+const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
+const nowTime = () => new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+const todayStr = () => new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' });
+function persist() {
+  saveJSON(store, 'phone18:settings', settings); saveJSON(store, 'phone18:notifications', S.notifs);
+  saveJSON(store, 'phone18:control-center', S.cc); saveJSON(store, 'phone18:gallery', S.gallery);
+  saveJSON(store, 'phone18:notes', S.notes); saveJSON(store, 'phone18:calendar', S.events);
+  saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:weather', { city: S.weatherCity });
+  saveJSON(store, 'phone18:lastRoute', location.hash);
+  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: S.gallery.count + S.gallery.shots, music: S.music, recent: S.recent };
+}
+function applySettings() {
+  document.documentElement.dataset.theme = settings.theme;
+  document.documentElement.style.setProperty('--speed', String(settings.speed));
+  document.documentElement.classList.toggle('reduced', settings.reduced);
+}
+function go(screen: string, app = '') {
+  S.screen = screen; S.app = app; S.overlay = '';
+  if (screen !== 'lock') S.unlocked = true;
+  if (app && !S.recent.includes(app)) S.recent.unshift(app);
+  if (app) { S.recent = [app, ...S.recent.filter(x => x !== app)].slice(0, 6); }
+  const h = routeHash({ screen, app, params: {} });
+  if (location.hash !== h) history.pushState(null, '', h);
+  render(); persist();
+}
+function openApp(id: string) { blip(settings.sound, 720); go('app', id); }
+function islandLabel() {
+  const t = TRACKS[S.music.track]!;
+  switch (S.islandMode) {
+    case 'music': return `<span class="disc"></span><span>${esc(t.title)}</span><span class="bars"><i style="height:8px"></i><i style="height:14px;animation-delay:.15s"></i><i style="height:10px;animation-delay:.3s"></i></span>`;
+    case 'timer': return `<span>⏱️</span><span data-testid="island-timer">${Math.floor(S.timerSec / 60)}:${String(S.timerSec % 60).padStart(2, '0')}</span>`;
+    case 'record': return `<span style="color:#ff453a">●</span><span>录音中</span>`;
+    case 'nav': return `<span>⬆️</span><span>300 米后右转</span>`;
+    case 'call': return `<span>📞</span><span>通话 ${Math.floor(S.callSec / 60)}:${String(S.callSec % 60).padStart(2, '0')}</span>`;
+    default: return `<span style="opacity:.85">●</span>`;
+  }
+}
+const tile = (hue: number, icon: string) => `<span class="tile" style="background:linear-gradient(145deg,hsl(${hue} 85% 62%),hsl(${hue + 40} 80% 45%))">${icon}</span>`;
+
+function notifCard(n: Notif, clearable = false) {
+  return `<div class="notif glass rise" data-notif="${n.id}"><span class="ic" style="background:linear-gradient(145deg,hsl(${n.hue} 85% 60%),hsl(${n.hue + 40} 80% 45%))">${n.icon}</span>
+  <span style="flex:1"><b>${esc(n.title)}</b> <span class="muted">${esc(n.time)}</span><p>${esc(n.body)}</p></span>
+  ${clearable ? `<button data-clear-notif="${n.id}" aria-label="清除通知 ${esc(n.title)}">✕</button>` : ''}</div>`;
+}
+function lockHTML() {
+  return `<div class="view"><div class="wallpaper" id="wall"></div><div class="lock" data-testid="lock-screen">
+    <div style="font-size:21px" aria-hidden="true">${S.unlocked ? '🔓' : '🔒'}</div>
+    <div class="date">${todayStr()}</div><div class="clock" data-testid="lock-clock">${nowTime()}</div>
+    <div class="wx">${CITIES[S.weatherCity]!.icon} ${S.weatherCity} ${CITIES[S.weatherCity]!.temp}° · ${CITIES[S.weatherCity]!.cond}</div>
+    <div data-testid="lock-notifs">${S.notifs.slice(0, 3).map(n => `<button style="width:100%;text-align:left;padding:0" data-open-notifs aria-label="通知 ${esc(n.title)}">${notifCard(n)}</button>`).join('') || '<p class="muted" style="color:#fff">没有新通知</p>'}</div>
+    <div class="lock-actions"><button class="round-btn glass" data-lock-act="torch" aria-label="手电筒">${S.cc.torch ? '🔦' : '🔦'}</button>
+    <button class="round-btn glass" data-lock-act="camera" aria-label="打开相机">📷</button></div>
+    <button class="unlock-hint" data-unlock data-testid="unlock">向上滑动解锁 ⌃</button></div></div>`;
+}
+function homeHTML() {
+  const pages = [0, 1].map(p => `<div class="page" style="transform:translateX(${(p - S.homePage) * 105}%);opacity:${p === S.homePage ? 1 : 0};pointer-events:${p === S.homePage ? 'auto' : 'none'}">
+    ${APPS.filter(a => a.page === p).map((a, i) => `<button class="appicon rise" style="animation-delay:${i * 35}ms" data-app="${a.id}" data-testid="app-${a.id}" aria-label="打开${a.name}">
+      ${a.id === 'messages' && S.notifs.length ? `<span class="badge pop">${S.notifs.length}</span>` : ''}${tile(a.hue, a.icon)}<span>${a.name}</span></button>`).join('')}</div>`).join('');
+  const dock = APPS.filter(a => a.dock);
+  return `<div class="view"><div class="wallpaper"></div><div class="home ${S.jiggle ? 'jiggle' : ''}" data-testid="home-screen">
+    <div class="pages" id="pages">${pages}</div>
+    <button class="searchpill glass" data-search>🔍 搜索</button>
+    <div class="dots" aria-hidden="true"><i class="${S.homePage === 0 ? 'on' : ''}"></i><i class="${S.homePage === 1 ? 'on' : ''}"></i></div>
+    <div class="dock glass">${dock.map(a => `<button class="appicon" data-app="${a.id}" data-testid="dock-${a.id}" aria-label="打开${a.name}">${tile(a.hue, a.icon)}</button>`).join('')}</div>
+  </div></div>`;
+}
+function appHead(title: string, extra = '') {
+  return `<div class="apphead"><button class="iconbtn" data-home aria-label="返回主屏">‹</button><h1>${title}</h1>${extra}</div>`;
+}
+function overlayHTML() {
+  if (S.overlay === 'control') {
+    const t = (k: string, icon: string, label: string) => `<button class="cc-tile" data-cc="${k}" aria-pressed="${Boolean((S.cc as Record<string, unknown>)[k])}" data-testid="cc-${k}"><span class="g">${icon}</span>${label}</button>`;
+    return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-label="控制中心" data-testid="control-center">
+      <h3 style="margin:2px 0 14px">控制中心</h3><div class="cc-grid">
+      ${t('flight', '✈️', '飞行模式')}${t('wifi', '📶', 'Wi-Fi')}${t('bt', '🛜', '蓝牙')}${t('focus', '🌙', '专注模式')}
+      ${t('torch', '🔦', '手电筒')}${t('timer', '⏱️', '计时器')}${t('rec', '⏺️', '屏幕录制')}${t('music-cc', '🎵', '音乐')}</div>
+      <label class="rowline">☀️ 亮度 <b data-bright-val>${S.cc.bright}%</b></label>
+      <input type="range" min="5" max="100" value="${S.cc.bright}" data-bright aria-label="亮度">
+      <label class="rowline">🔊 音量 <b data-vol-val>${S.cc.vol}%</b></label>
+      <input type="range" min="0" max="100" value="${S.cc.vol}" data-vol aria-label="音量">
+      <div class="card" style="margin:10px 0 0"><b>${esc(TRACKS[S.music.track]!.title)}</b><p class="muted">${S.music.playing ? '正在播放' : '已暂停'} · ${esc(TRACKS[S.music.track]!.artist)}</p>
+      <button class="primary" data-cc-play>${S.music.playing ? '⏸ 暂停' : '▶ 播放'}</button></div></div>`;
+  }
+  if (S.overlay === 'notifs') return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-label="通知中心" data-testid="notification-center">
+    <div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0">通知中心</h3>
+    ${S.notifs.length ? '<button data-clear-all>清除全部</button>' : ''}</div>
+    ${S.notifs.length ? S.notifs.map(n => notifCard(n, true)).join('') : '<div class="empty" data-testid="notif-empty">🎉<br>没有新通知</div>'}</div>`;
+  if (S.overlay === 'switcher') return `<div class="switcher" data-testid="app-switcher"><div class="cards">
+    ${S.recent.map(id => { const a = appById(id)!; return `<div class="taskcard spot" data-task="${id}">${tile(a.hue, a.icon)}<b style="font-size:21px">${a.name}</b>
+      <p class="muted">上滑关闭 · 点击恢复</p><button class="primary" data-resume="${id}">恢复 ${a.name}</button>
+      <button data-close-task="${id}" aria-label="关闭${a.name}">上滑关闭 ✕</button></div>`; }).join('') || '<div class="empty" style="color:#fff">没有最近应用</div>'}</div></div>`;
+  if (S.overlay === 'search') return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-label="搜索" data-testid="search-sheet">
+    <input class="field" data-search-input placeholder="搜索应用…" aria-label="搜索应用"><div data-search-results style="margin-top:10px">
+    ${APPS.slice(0, 6).map(a => `<button class="listrow" data-app="${a.id}">${a.icon} ${a.name}</button>`).join('')}</div></div>`;
+  return '';
+}
+function islandExpandedHTML() {
+  if (S.overlay !== 'island') return '';
+  const modes: [string, string][] = [['idle', '空闲'], ['music', '音乐'], ['timer', '计时器'], ['record', '录音'], ['nav', '导航'], ['call', '通话']];
+  return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-label="灵动岛活动" data-testid="island-sheet" style="top:118px">
+    <h3 style="margin-top:0">灵动岛活动</h3><div class="seg">${modes.map(([k, l]) => `<button data-island-mode="${k}" aria-pressed="${S.islandMode === k}">${l}</button>`).join('')}</div>
+    <p class="muted">当前：${S.islandMode}。左右滑动灵动岛也可切换活动，点击收起。</p>
+    ${S.islandMode === 'music' ? `<button class="primary" data-cc-play>${S.music.playing ? '⏸ 暂停' : '▶ 播放'} ${esc(TRACKS[S.music.track]!.title)}</button>` : ''}
+    ${S.islandMode === 'timer' ? `<button class="primary" data-timer-reset>重置 5:00</button>` : ''}</div>`;
+}
+
+let camMode = '照片', camZoom = 1, camFront = false;
+let galView = -1, galZoom = 1, galSelect = false; const galSel = new Set<number>();
+let calMonth = new Date(); let calSel = new Date().toISOString().slice(0, 10);
+let calcState = { cur: '0', acc: null as number | null, op: '', fresh: true, hist: [] as string[] };
+let noteEdit = ''; let browserTab = 0; let browserHist = ['concept://home']; let browserIdx = 0;
+
+function appHTML(id: string): string {
+  switch (id) {
+    case 'camera': return `<div class="appview" data-testid="app-camera">${appHead('相机', `<button class="iconbtn" data-cam-flip aria-label="切换前后摄">🔄</button>`)}
+      <div class="viewfinder"><canvas id="cam-canvas" width="520" height="690" aria-label="模拟取景框"></canvas><div class="flash" id="cam-flash"></div>
+      <span class="glass" style="position:absolute;top:12px;left:12px;border-radius:999px;padding:5px 11px;font-size:12px">${camFront ? '前置' : '后置'} · ${camZoom}x · ${camMode}</span></div>
+      <div class="seg" style="justify-content:center">${['照片', '视频', '人像'].map(m => `<button data-cam-mode="${m}" aria-pressed="${camMode === m}">${m}</button>`).join('')}
+      ${[1, 2].map(z => `<button data-cam-zoom="${z}" aria-pressed="${camZoom === z}">${z}x</button>`).join('')}</div>
+      <div style="display:flex;align-items:center;justify-content:space-around;padding:8px 22px 34px">
+      <button class="thumb" data-app="gallery" aria-label="打开相册"><i style="background:${grad(S.gallery.count + S.gallery.shots)}"></i></button>
+      <button class="shutter" data-shutter data-testid="shutter" aria-label="快门"></button>
+      <span class="muted" data-testid="shot-count">已拍 ${S.gallery.shots}</span></div></div>`;
+    case 'gallery': {
+      const total = S.gallery.count + S.gallery.shots;
+      if (galView >= 0) return `<div class="appview"><div class="viewer" data-testid="gallery-viewer">
+        <div class="bar"><button data-gal-back aria-label="返回">‹</button><span>${galView + 1} / ${total}</span><button data-gal-fav aria-label="收藏">${S.gallery.favs.includes(galView) ? '❤️' : '🤍'}</button></div>
+        <div class="big"><i style="background:${grad(galView)};transform:scale(${galZoom})"></i></div>
+        <div class="bar"><button data-gal-prev aria-label="上一张">◀</button><button data-gal-zoom aria-label="缩放">🔍 ${galZoom}x</button>
+        <button data-gal-share aria-label="分享">↗ 分享</button><button data-gal-next aria-label="下一张">▶</button></div></div></div>`;
+      return `<div class="appview" data-testid="app-gallery">${appHead('相册', `<button class="iconbtn" data-gal-select aria-pressed="${galSelect}" aria-label="多选">${galSelect ? '✓' : '☑'}</button>`)}
+        <p class="muted" style="padding:0 18px">${total} 张 · 收藏 ${S.gallery.favs.length}${galSelect ? ` · 已选 <b data-testid="gal-sel-count">${galSel.size}</b>` : ''}（代码生成的渐变图）</p>
+        <div class="scroll"><div class="grid3">${Array.from({ length: total }, (_, i) => `<button data-gal="${i}" aria-label="照片 ${i + 1}"><i style="background:${grad(i)}"></i>${S.gallery.favs.includes(i) ? '<span class="fav">❤️</span>' : ''}${galSel.has(i) ? '<span class="fav" style="left:6px;right:auto">✅</span>' : ''}</button>`).join('')}</div></div></div>`;
+    }
+    case 'settings': return `<div class="appview" data-testid="app-settings">${appHead('设置')}<div class="scroll">
+      <div class="card spot"><b>外观主题</b><div class="seg">${(['light', 'dark', 'glass', 'oled'] as Theme[]).map(t => `<button data-theme="${t}" aria-pressed="${settings.theme === t}" data-testid="theme-${t}">${{ light: '浅色', dark: '深色', glass: '液态玻璃', oled: 'OLED' }[t]}</button>`).join('')}</div>
+      <b>动效速度</b><div class="seg">${[0.5, 1, 1.5].map(v => `<button data-speed="${v}" aria-pressed="${settings.speed === v}">${v}x</button>`).join('')}</div></div>
+      <div class="card">
+      <div class="rowline"><span>减少动态效果</span><button class="switch" role="switch" aria-checked="${settings.reduced}" data-set-toggle="reduced" aria-label="减少动态效果"></button></div>
+      <div class="rowline"><span>音效</span><button class="switch" role="switch" aria-checked="${settings.sound}" data-set-toggle="sound" aria-label="音效"></button></div>
+      <div class="rowline"><span>灵动岛活动</span><button data-open-island>选择 ›</button></div></div>
+      <div class="card"><b>存储</b><p class="muted">所有数据仅保存在本机浏览器（phone18: 命名空间）${store.persistent ? '' : '；当前 localStorage 不可用，本次状态不会保留'}。</p>
+      <button class="primary" data-reset data-testid="reset-data">清空本地数据</button></div>
+      <div class="card"><b>关于</b><p class="muted">Phone 18 Concept 是非官方概念设计，不代表任何真实产品、规格或发布信息，与任何厂商无关联。图标与图片均为自制 / 代码生成。</p></div>
+      </div></div>`;
+    case 'music': { const t = TRACKS[S.music.track]!; return `<div class="appview ${S.music.playing ? 'playing' : ''}" data-testid="app-music">${appHead('音乐')}
+      <div class="disc-big"><i>🎵</i></div><div style="text-align:center"><b style="font-size:21px">${esc(t.title)}</b>
+      <p class="muted">${esc(t.artist)} · 概念专辑</p></div>
+      <div class="progress"><i data-music-bar style="width:${progressPct(S.music.pos, t.dur)}%"></i></div>
+      <div style="display:flex;justify-content:space-between;padding:0 22px" class="muted"><span data-music-pos>${Math.floor(S.music.pos / 60)}:${String(Math.floor(S.music.pos % 60)).padStart(2, '0')}</span><span>${Math.floor(t.dur / 60)}:${String(t.dur % 60).padStart(2, '0')}</span></div>
+      <div class="controls"><button data-track="-1" aria-label="上一首">⏮</button>
+      <button class="play" data-play data-testid="play-btn" aria-label="${S.music.playing ? '暂停' : '播放'}">${S.music.playing ? '⏸' : '▶'}</button>
+      <button data-track="1" aria-label="下一首">⏭</button></div>
+      <p class="muted" style="text-align:center;padding:14px 30px">♪ 湖面微光，玻璃城市，晚风把歌吹进灵动岛 ♪</p>
+      <div class="card"><b>播放队列</b>${TRACKS.map((x, i) => `<button class="listrow" data-pick-track="${i}">${i === S.music.track ? '▶' : '🎵'} ${esc(x.title)}<span class="muted" style="margin-left:auto">${esc(x.artist)}</span></button>`).join('')}</div></div>`; }
+    case 'weather': { const w = CITIES[S.weatherCity]!; const parts = settings.reduced ? '' : Array.from({ length: w.kind === 'sun' ? 14 : 42 }, (_, i) =>
+      `<span class="particle" style="left:${(i * 37) % 100}%;animation-duration:${2.4 + (i % 5) * .5}s;animation-delay:${(i % 9) * .35}s;${w.kind === 'rain' ? 'height:13px;width:2px;border-radius:2px' : ''}"></span>`).join('');
+      return `<div class="appview" data-testid="app-weather">${appHead('天气')}<div class="scroll">
+      <div class="seg" style="padding:0 16px">${Object.keys(CITIES).map(c => `<button data-city="${c}" aria-pressed="${S.weatherCity === c}">${c}</button>`).join('')}</div>
+      <div class="wx-hero">${parts}<div style="font-size:19px;font-weight:700">${S.weatherCity}</div>
+      <div class="wx-temp"><span data-temp>${w.temp}</span>°</div><div>${w.icon} ${w.cond} · 最高 ${w.temp + 4}° 最低 ${w.temp - 5}°</div>
+      <div class="hourly" style="margin-top:18px">${Array.from({ length: 8 }, (_, i) => `<div>${(new Date().getHours() + i) % 24}时<br><span style="font-size:19px">${w.icon}</span><br>${w.temp + Math.round(Math.sin(i) * 3)}°</div>`).join('')}</div></div>
+      <div class="card"><b>7 日预报</b>${['今天', '明天', '周三', '周四', '周五', '周六', '周日'].map((d, i) => `<div class="rowline"><span>${d}</span><span>${w.icon}</span><span class="muted">${w.temp - 5 + (i % 3)}° — ${w.temp + 4 - (i % 2)}°</span></div>`).join('')}</div>
+      <button class="primary" style="margin:0 16px 22px" data-wx-refresh>下拉刷新（点此模拟）</button></div></div>`; }
+    case 'calendar': { const y = calMonth.getFullYear(), m = calMonth.getMonth(); const first = new Date(y, m, 1).getDay(); const days = new Date(y, m + 1, 0).getDate();
+      const today = new Date().toISOString().slice(0, 10);
+      const cells = [...Array(first).fill(0), ...Array.from({ length: days }, (_, i) => i + 1)];
+      const dayEvents = S.events.filter(e => e.date === calSel);
+      return `<div class="appview" data-testid="app-calendar">${appHead('日历', `<button class="iconbtn" data-cal-today aria-label="回到今天">◎</button>`)}
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:0 18px"><button data-cal-nav="-1" aria-label="上个月">‹</button>
+      <b style="font-size:18px">${y} 年 ${m + 1} 月</b><button data-cal-nav="1" aria-label="下个月">›</button></div>
+      <div class="cal-grid">${['日', '一', '二', '三', '四', '五', '六'].map(d => `<span class="dow">${d}</span>`).join('')}
+      ${cells.map(d => { if (!d) return '<span></span>'; const ds = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        return `<button data-cal-day="${ds}" class="${ds === today ? 'today' : ''} ${ds === calSel ? 'sel' : ''}" aria-label="${ds}">${d}${S.events.some(e => e.date === ds) ? '·' : ''}</button>`; }).join('')}</div>
+      <div class="card" style="margin-top:14px"><b>${calSel} 日程</b>
+      ${dayEvents.length ? dayEvents.map(e => `<div class="rowline"><span>📌 ${esc(e.title)}</span></div>`).join('') : '<p class="muted">暂无日程</p>'}
+      <div style="display:flex;gap:8px;margin-top:10px"><input class="field" data-event-input placeholder="新建事件…" aria-label="新建事件">
+      <button class="primary" data-event-add data-testid="event-add">添加</button></div></div></div>`; }
+    case 'calculator': return `<div class="appview" data-testid="app-calculator">${appHead('计算器')}
+      <div class="calc-out" data-calc-out aria-live="polite">${esc(calcState.cur)}</div>
+      <div class="calc-grid">${['C', '⌫', '%', '÷', '7', '8', '9', '×', '4', '5', '6', '-', '1', '2', '3', '+', '±', '0', '.', '='].map(k =>
+        `<button data-calc="${k}" class="${'÷×-+='.includes(k) ? 'op' : 'C⌫%±'.includes(k) ? 'fn' : ''}" aria-label="计算器 ${k}">${k}</button>`).join('')}</div>
+      <div class="card"><b>历史</b> <button data-calc-clear-hist style="float:right">清空</button>
+      <div data-calc-hist>${calcState.hist.length ? calcState.hist.map(h => `<div class="rowline"><span>${esc(h)}</span></div>`).join('') : '<p class="muted">暂无记录 · 支持键盘输入</p>'}</div></div></div>`;
+    case 'notes': { const editing = S.notes.find(n => n.id === noteEdit);
+      if (editing) return `<div class="appview" data-testid="note-editor">${appHead('备忘录', `<button class="iconbtn" data-note-del aria-label="删除备忘录">🗑</button>`)}
+        <div style="padding:0 16px"><input class="field" data-note-title value="${esc(editing.title)}" aria-label="标题" style="font-weight:700;font-size:18px;margin-bottom:10px">
+        <textarea class="field" data-note-body aria-label="内容">${esc(editing.body)}</textarea>
+        <button class="primary" data-note-save data-testid="note-save" style="margin-top:12px">保存</button>
+        <button data-note-back style="margin-left:8px">返回列表</button></div></div>`;
+      return `<div class="appview" data-testid="app-notes">${appHead('备忘录', `<button class="iconbtn" data-note-new data-testid="note-new" aria-label="新建备忘录">＋</button>`)}
+        <div style="padding:0 16px 10px"><input class="field" data-note-search placeholder="搜索备忘录…" aria-label="搜索备忘录"></div>
+        <div class="scroll" data-note-list>${S.notes.map(n => `<button class="card note-card spot" data-note="${n.id}"><b>${esc(n.title)}</b>
+        <p class="muted">${esc(n.updated)} · ${esc(n.body.slice(0, 42))}</p></button>`).join('') || '<div class="empty">暂无备忘录</div>'}</div></div>`; }
+    case 'browser': { const url = browserHist[browserIdx]!;
+      return `<div class="appview" data-testid="app-browser">${appHead('浏览器')}
+      <div class="addr"><button class="iconbtn" data-b-back aria-label="后退">‹</button><button class="iconbtn" data-b-fwd aria-label="前进">›</button>
+      <input class="field" data-b-url value="${esc(url)}" aria-label="地址"><button class="primary" data-b-go>前往</button></div>
+      <div class="loadbar"><i data-b-load style="width:100%"></i></div>
+      <div class="seg" style="padding:10px 16px 0">${['标签 1', '标签 2'].map((t, i) => `<button data-b-tab="${i}" aria-pressed="${browserTab === i}">${t}</button>`).join('')}</div>
+      <div class="scroll"><div class="card spot"><b>${url.includes('weather') ? '🌤️ 概念天气页' : url.includes('design') ? '🎨 设计实验室' : '🏠 概念主页'}</b>
+      <p class="muted">本地 Mock 页面，不请求外部网络。当前地址：${esc(url)}（标签 ${browserTab + 1}）</p></div>
+      <div class="card"><b>书签</b>${[['concept://design', '🎨 设计实验室'], ['concept://weather', '🌤️ 概念天气'], ['concept://home', '🏠 概念主页']].map(([u, l]) =>
+        `<button class="listrow" data-b-bookmark="${u}">${l}</button>`).join('')}</div>
+      <div class="card"><b>历史</b>${browserHist.map(h => `<div class="rowline"><span>${esc(h)}</span></div>`).join('')}</div></div></div>`; }
+    default: { const a = appById(id); if (!a) return `<div class="appview">${appHead('应用')}<div class="empty">应用不存在</div></div>`;
+      return `<div class="appview" data-testid="app-${id}">${appHead(a.name)}<div class="scroll">
+      <div class="card spot" style="text-align:center;padding:30px 18px"><div style="font-size:56px">${a.icon}</div>
+      <b style="font-size:20px">${a.name}（概念占位）</b><p class="muted">这是概念模拟的占位应用，不提供真实服务。</p>
+      <button class="primary" data-mock-act data-testid="mock-act">点我试试</button>
+      <p class="muted" data-mock-count>已互动 0 次</p></div>
+      ${id === 'clock' ? `<div class="card"><b>计时器</b><p class="muted">启动后灵动岛显示倒计时。</p><button class="primary" data-start-timer>开始 5 分钟计时</button></div>` : ''}
+      ${id === 'phone' ? `<div class="card"><b>模拟通话</b><p class="muted">不拨打真实电话。</p><button class="primary" data-start-call>模拟通话</button></div>` : ''}
+      </div></div>`; }
+  }
+}
+
+function render() {
+  cleanup(); applySettings();
+  const onLight = S.screen === 'app';
+  const view = S.screen === 'lock' ? lockHTML() : S.screen === 'home' ? homeHTML() : appHTML(S.app);
+  document.getElementById('app')!.innerHTML = `
+  <header class="topbar"><div class="brand">Phone 18 Concept<small>概念网页模拟器 · 非官方概念设计，点击、滑动、拖拽体验手机交互</small></div>
+    <div class="seg" role="group" aria-label="主题">${(['light', 'dark', 'glass', 'oled'] as Theme[]).map(t => `<button data-theme="${t}" aria-pressed="${settings.theme === t}">${{ light: '浅色', dark: '深色', glass: '玻璃', oled: 'OLED' }[t]}</button>`).join('')}</div></header>
+  <main class="stage"><div class="device-wrap"><div class="device"><div class="screen" id="screen" style="filter:brightness(${0.55 + S.cc.bright / 100 * 0.55})">
+    ${view}
+    <div class="statusbar ${onLight ? 'on-light' : ''}"><span data-clock>${nowTime()}</span><span>${S.cc.flight ? '✈️' : '📶'} ${S.cc.wifi ? 'Wi-Fi' : ''} 🔋86%</span>
+      <span class="zones"><button data-zone="notifs" aria-label="打开通知中心"></button><button data-zone="island" aria-label="灵动岛"></button><button data-zone="control" aria-label="打开控制中心"></button></span></div>
+    <button class="island ${S.overlay === 'island' ? 'expanded' : ''}" data-island data-testid="island" aria-label="灵动岛，当前 ${S.islandMode}">${islandLabel()}</button>
+    ${overlayHTML()}${islandExpandedHTML()}
+    <button class="homebar ${onLight ? 'on-light' : ''}" data-homebar data-testid="homebar" aria-label="手势条：点击回主屏，上滑多任务"><i></i></button>
+  </div></div></div>
+  <aside class="panel glass spot" aria-label="控制面板"><h2>控制台</h2>
+    <p>当前屏幕：<b data-testid="cur-screen">${S.screen === 'app' ? appById(S.app)?.name || S.app : S.screen}</b> · 主题 ${settings.theme} · 动效 ${settings.speed}x</p>
+    <p>手势：锁屏上滑解锁 · 左上角下拉通知 · 右上角下拉控制中心 · 手势条上滑多任务 · 主屏左右滑切页 · 长按图标抖动。</p>
+    <div class="rowline"><span>减少动态效果</span><button class="switch" role="switch" aria-checked="${settings.reduced}" data-set-toggle="reduced" aria-label="减少动态效果"></button></div>
+    <div class="rowline"><span>音效</span><button class="switch" role="switch" aria-checked="${settings.sound}" data-set-toggle="sound" aria-label="音效"></button></div>
+    <b style="display:block;margin-top:12px">动效速度</b>
+    <div class="seg">${[0.5, 1, 1.5].map(v => `<button data-speed="${v}" aria-pressed="${settings.speed === v}">${v}x</button>`).join('')}</div>
+    <div class="seg"><button data-go-lock>🔒 锁屏</button><button data-go-home>🏠 主屏</button><button data-open-switcher>🗂 多任务</button></div>
+    <p class="kbd-hint">非官方概念：不代表任何真实产品，与任何厂商无关联。数据仅存本机。</p></aside></main>`;
+  bind(); startLoops(); persist();
+}
+function startLoops() {
+  every(1000, () => {
+    $$('[data-clock]').forEach(e => e.textContent = nowTime());
+    const lc = $('[data-testid=lock-clock]'); if (lc) lc.textContent = nowTime();
+    if (S.music.playing) {
+      S.music.pos += 1; const t = TRACKS[S.music.track]!;
+      if (S.music.pos >= t.dur) { S.music.track = (S.music.track + 1) % TRACKS.length; S.music.pos = 0; render(); return; }
+      const bar = $('[data-music-bar]'); if (bar) bar.style.width = progressPct(S.music.pos, t.dur) + '%';
+      const pos = $('[data-music-pos]'); if (pos) pos.textContent = `${Math.floor(S.music.pos / 60)}:${String(Math.floor(S.music.pos % 60)).padStart(2, '0')}`;
+      if (S.islandMode !== 'music') { S.islandMode = 'music'; const isl = $('[data-island]'); if (isl) isl.innerHTML = islandLabel(); }
+      persist();
+    }
+    if (S.islandMode === 'timer' && S.timerSec > 0) { S.timerSec--; const e = $('[data-testid=island-timer]'); if (e) e.textContent = `${Math.floor(S.timerSec / 60)}:${String(S.timerSec % 60).padStart(2, '0')}`; }
+    if (S.islandMode === 'call') { S.callSec++; const isl = $('[data-island]'); if (isl && S.overlay !== 'island') isl.innerHTML = islandLabel(); }
+  });
+  const canvas = $<HTMLCanvasElement>('#cam-canvas');
+  if (canvas) {
+    const ctx = canvas.getContext('2d')!; let t0 = performance.now(); let raf = 0; let dead = false;
+    const draw = (now: number) => {
+      if (dead) return; const t = (now - t0) / 1000;
+      const g = ctx.createLinearGradient(0, 0, 0, 690); g.addColorStop(0, camFront ? '#fda4af' : '#7dd3fc'); g.addColorStop(.55, '#a5b4fc'); g.addColorStop(1, '#166534');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, 520, 690);
+      ctx.fillStyle = 'rgba(255,235,160,.95)'; ctx.beginPath(); ctx.arc(400 + Math.sin(t * .6) * 26, 130, 44, 0, 7); ctx.fill();
+      ctx.fillStyle = 'rgba(20,60,40,.75)';
+      ctx.beginPath(); ctx.moveTo(0, 520); ctx.lineTo(150, 330); ctx.lineTo(300, 520); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(200, 540); ctx.lineTo(380, 360); ctx.lineTo(520, 540); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(14,80,120,.85)'; ctx.fillRect(0, 540, 520, 150);
+      ctx.strokeStyle = 'rgba(255,255,255,.35)'; ctx.lineWidth = 1;
+      for (let i = 1; i < 3; i++) { ctx.beginPath(); ctx.moveTo(520 * i / 3, 0); ctx.lineTo(520 * i / 3, 690); ctx.stroke(); ctx.beginPath(); ctx.moveTo(0, 690 * i / 3); ctx.lineTo(520, 690 * i / 3); ctx.stroke(); }
+      ctx.strokeStyle = '#facc15'; ctx.lineWidth = 3; const fx = 260 + Math.sin(t) * 60, fy = 330 + Math.cos(t * .8) * 40;
+      ctx.strokeRect(fx - 52, fy - 52, 104, 104);
+      if (!settings.reduced && !document.hidden) raf = requestAnimationFrame(draw); else raf = window.setTimeout(() => draw(performance.now()), 900) as unknown as number;
+    };
+    raf = requestAnimationFrame(draw);
+    rafCleanup = () => { dead = true; cancelAnimationFrame(raf); clearTimeout(raf); };
+  }
+}
+function setOverlay(o: typeof S.overlay) { S.overlay = S.overlay === o ? '' : o; render(); }
+function bind() {
+  const root = document.getElementById('app')!;
+  $$('[data-theme]', root).forEach(b => b.addEventListener('click', () => { settings.theme = b.dataset.theme as Theme; blip(settings.sound); render(); toast('主题已切换'); }));
+  $$('[data-speed]', root).forEach(b => b.addEventListener('click', () => { settings.speed = Number(b.dataset.speed); render(); }));
+  $$('[data-set-toggle]', root).forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.setToggle as 'reduced' | 'sound'; settings[k] = !settings[k]; render();
+    toast(k === 'reduced' ? (settings.reduced ? '已减少动态效果' : '动态效果已开启') : (settings.sound ? '音效已开启' : '音效已关闭'));
+  }));
+  $$('[data-app]', root).forEach(b => {
+    b.addEventListener('click', () => { if (S.jiggle) { S.jiggle = false; render(); return; } openApp(b.dataset.app!); });
+    onLongPress(b, () => { if (S.screen === 'home') { S.jiggle = true; render(); toast('编辑模式：点任意图标退出'); } });
+  });
+  $$('[data-home]', root).forEach(b => b.addEventListener('click', () => go('home')));
+  $('[data-go-lock]', root)?.addEventListener('click', () => { S.unlocked = false; go('lock'); });
+  $('[data-go-home]', root)?.addEventListener('click', () => go('home'));
+  $('[data-open-switcher]', root)?.addEventListener('click', () => setOverlay('switcher'));
+  $('[data-unlock]', root)?.addEventListener('click', unlock);
+  $$('[data-open-notifs]', root).forEach(b => b.addEventListener('click', () => setOverlay('notifs')));
+  $$('[data-lock-act]', root).forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.lockAct === 'camera') { S.unlocked = true; openApp('camera'); }
+    else { S.cc.torch = !S.cc.torch; render(); toast(S.cc.torch ? '手电筒已打开（模拟）' : '手电筒已关闭'); }
+  }));
+  const screen = $('#screen', root)!;
+  onSwipe(screen, d => {
+    if (S.overlay) { if (d === 'up') setOverlay(''); return; }
+    if (S.screen === 'lock' && d === 'up') unlock();
+    else if (S.screen === 'home' && d === 'left') { S.homePage = Math.min(1, S.homePage + 1); render(); }
+    else if (S.screen === 'home' && d === 'right') { S.homePage = Math.max(0, S.homePage - 1); render(); }
+    else if (S.screen === 'app' && d === 'right' && S.app === 'gallery' && galView >= 0) { galView = Math.max(0, galView - 1); render(); }
+    else if (S.screen === 'app' && d === 'left' && S.app === 'gallery' && galView >= 0) { galView = Math.min(S.gallery.count + S.gallery.shots - 1, galView + 1); render(); }
+  });
+  let downY = 0, downT = 0;
+  screen.addEventListener('pointerdown', e => { downY = e.clientY; downT = Date.now(); });
+  screen.addEventListener('pointerup', e => {
+    const r = screen.getBoundingClientRect(); const relY = e.clientY - r.top; const relX = (e.clientX - r.left) / r.width;
+    if (downY - r.top < 56 && e.clientY - downY > 56 && !S.overlay) setOverlay(relX < .42 ? 'notifs' : 'control');
+    if (r.bottom - downY < 44 && downY - e.clientY > 56) { if (Date.now() - downT > 380) setOverlay('switcher'); else go('home'); }
+  });
+  const bar = $('[data-homebar]', root)!;
+  bar.addEventListener('click', () => { if (S.screen !== 'lock') go('home'); else unlock(); });
+  onLongPress(bar, () => setOverlay('switcher'), 420);
+  $$('[data-zone]', root).forEach(b => b.addEventListener('click', () => {
+    const z = b.dataset.zone; if (z === 'notifs') setOverlay('notifs'); else if (z === 'control') setOverlay('control'); else setOverlay('island');
+  }));
+  const isl = $('[data-island]', root)!;
+  isl.addEventListener('click', () => setOverlay('island'));
+  onSwipe(isl, d => {
+    const modes: typeof S.islandMode[] = ['idle', 'music', 'timer', 'record', 'nav', 'call'];
+    const i = modes.indexOf(S.islandMode);
+    S.islandMode = modes[(i + (d === 'left' ? 1 : modes.length - 1)) % modes.length]!; render();
+  });
+  $$('[data-close-overlay]', root).forEach(b => b.addEventListener('click', () => setOverlay('')));
+  $$('[data-island-mode]', root).forEach(b => b.addEventListener('click', () => { S.islandMode = b.dataset.islandMode as typeof S.islandMode; if (S.islandMode === 'call') S.callSec = 0; render(); }));
+  $('[data-open-island]', root)?.addEventListener('click', () => setOverlay('island'));
+  $('[data-timer-reset]', root)?.addEventListener('click', () => { S.timerSec = 300; render(); });
+  // control center
+  $$('[data-cc]', root).forEach(b => b.addEventListener('click', () => {
+    const k = b.dataset.cc!;
+    if (k === 'music-cc') { S.overlay = ''; openApp('music'); return; }
+    (S.cc as Record<string, unknown>)[k] = !(S.cc as Record<string, unknown>)[k];
+    if (k === 'timer' && S.cc.timer) { S.islandMode = 'timer'; S.timerSec = 300; }
+    if (k === 'flight' && S.cc.flight) S.cc.wifi = false;
+    blip(settings.sound, 540); render();
+  }));
+  const bright = $<HTMLInputElement>('[data-bright]', root);
+  bright?.addEventListener('input', () => { S.cc.bright = Number(bright.value); $('[data-bright-val]')!.textContent = bright.value + '%'; screen.style.filter = `brightness(${0.55 + S.cc.bright / 100 * 0.55})`; persist(); });
+  const vol = $<HTMLInputElement>('[data-vol]', root);
+  vol?.addEventListener('input', () => { S.cc.vol = Number(vol.value); $('[data-vol-val]')!.textContent = vol.value + '%'; persist(); });
+  $$('[data-cc-play]', root).forEach(b => b.addEventListener('click', togglePlay));
+  // notifications
+  $$('[data-clear-notif]', root).forEach(b => b.addEventListener('click', () => { S.notifs = S.notifs.filter(n => n.id !== b.dataset.clearNotif); render(); toast('通知已清除'); }));
+  $('[data-clear-all]', root)?.addEventListener('click', () => { S.notifs = []; render(); toast('通知已全部清除'); });
+  // switcher
+  $$('[data-resume]', root).forEach(b => b.addEventListener('click', () => openApp(b.dataset.resume!)));
+  $$('[data-close-task]', root).forEach(b => b.addEventListener('click', () => { S.recent = S.recent.filter(x => x !== b.dataset.closeTask); render(); toast('应用已关闭'); }));
+  $$('[data-task]', root).forEach(c => onSwipe(c, d => { if (d === 'up') { S.recent = S.recent.filter(x => x !== c.dataset.task); render(); } }));
+  // search
+  $('[data-search]', root)?.addEventListener('click', () => { setOverlay('search'); later(60, () => $<HTMLInputElement>('[data-search-input]')?.focus()); });
+  $<HTMLInputElement>('[data-search-input]', root)?.addEventListener('input', e => {
+    const q = (e.target as HTMLInputElement).value.trim();
+    const res = APPS.filter(a => !q || a.name.includes(q) || a.id.includes(q.toLowerCase()));
+    $('[data-search-results]')!.innerHTML = res.length ? res.map(a => `<button class="listrow" data-app="${a.id}">${a.icon} ${a.name}</button>`).join('') : '<div class="empty">没有找到应用</div>';
+    $$('[data-search-results] [data-app]').forEach(b => b.addEventListener('click', () => openApp(b.dataset.app!)));
+  });
+  bindApps(root);
+  // glass spot follow
+  $$('.spot', root).forEach(el => el.addEventListener('pointermove', e => { const r = el.getBoundingClientRect(); el.style.setProperty('--mx', ((e.clientX - r.left) / r.width * 100) + '%'); el.style.setProperty('--my', ((e.clientY - r.top) / r.height * 100) + '%'); }));
+}
+function unlock() { S.unlocked = true; blip(settings.sound, 880); go('home'); toast('已解锁'); }
+function togglePlay() { S.music.playing = !S.music.playing; if (S.music.playing) S.islandMode = 'music'; blip(settings.sound, 600); render(); }
+
+function bindApps(root: HTMLElement) {
+  // camera
+  $('[data-shutter]', root)?.addEventListener('click', () => {
+    const f = $('#cam-flash'); if (f) f.animate([{ opacity: .95 }, { opacity: 0 }], { duration: 320 });
+    blip(settings.sound, 1200); S.gallery.shots++; persist();
+    later(330, () => { render(); toast('已保存到相册（模拟）'); });
+  });
+  $$('[data-cam-mode]', root).forEach(b => b.addEventListener('click', () => { camMode = b.dataset.camMode!; render(); }));
+  $$('[data-cam-zoom]', root).forEach(b => b.addEventListener('click', () => { camZoom = Number(b.dataset.camZoom); render(); }));
+  $('[data-cam-flip]', root)?.addEventListener('click', () => { camFront = !camFront; render(); });
+  // gallery
+  $$('[data-gal]', root).forEach(b => b.addEventListener('click', () => {
+    const i = Number(b.dataset.gal);
+    if (galSelect) { galSel.has(i) ? galSel.delete(i) : galSel.add(i); render(); }
+    else { galView = i; galZoom = 1; render(); }
+  }));
+  $('[data-gal-select]', root)?.addEventListener('click', () => { galSelect = !galSelect; galSel.clear(); render(); });
+  $('[data-gal-back]', root)?.addEventListener('click', () => { galView = -1; render(); });
+  $('[data-gal-fav]', root)?.addEventListener('click', () => {
+    const i = galView; S.gallery.favs = S.gallery.favs.includes(i) ? S.gallery.favs.filter(x => x !== i) : [...S.gallery.favs, i]; render();
+    toast(S.gallery.favs.includes(i) ? '已收藏' : '已取消收藏');
+  });
+  $('[data-gal-zoom]', root)?.addEventListener('click', () => { galZoom = galZoom >= 2.5 ? 1 : galZoom + .75; render(); });
+  $('[data-gal-prev]', root)?.addEventListener('click', () => { galView = Math.max(0, galView - 1); render(); });
+  $('[data-gal-next]', root)?.addEventListener('click', () => { galView = Math.min(S.gallery.count + S.gallery.shots - 1, galView + 1); render(); });
+  $('[data-gal-share]', root)?.addEventListener('click', () => toast('分享为模拟操作，未发送任何内容'));
+  // settings reset
+  $('[data-reset]', root)?.addEventListener('click', () => {
+    const wrap = document.createElement('div'); wrap.className = 'modal-wrap';
+    wrap.innerHTML = `<div class="modal" role="alertdialog" aria-label="清空确认"><h3>清空本地数据？</h3>
+      <p class="muted">设置、通知、备忘录、日程、相册计数将恢复初始 Mock。</p>
+      <button class="primary" data-confirm-reset>确认清空</button> <button data-cancel-reset>取消</button></div>`;
+    $('#screen')!.append(wrap);
+    wrap.querySelector('[data-cancel-reset]')!.addEventListener('click', () => wrap.remove());
+    wrap.querySelector('[data-confirm-reset]')!.addEventListener('click', () => {
+      ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'lastRoute'].forEach(k => store.remove('phone18:' + k));
+      Object.assign(settings, { theme: 'light', speed: 1, reduced: false, sound: true });
+      S.notifs = defaultNotifs(); S.notes = defaultNotes(); S.gallery = { count: 12, favs: [1, 4], shots: 0 };
+      S.events = [{ id: 'e1', date: new Date().toISOString().slice(0, 10), title: '设计评审 15:00' }];
+      S.music = { track: 0, pos: 24, playing: false }; S.weatherCity = '嘉兴';
+      render(); toast('已恢复初始数据');
+    });
+  });
+  // music
+  $('[data-play]', root)?.addEventListener('click', togglePlay);
+  $$('[data-track]', root).forEach(b => b.addEventListener('click', () => {
+    S.music.track = (S.music.track + Number(b.dataset.track) + TRACKS.length) % TRACKS.length; S.music.pos = 0; render();
+  }));
+  $$('[data-pick-track]', root).forEach(b => b.addEventListener('click', () => { S.music.track = Number(b.dataset.pickTrack); S.music.pos = 0; S.music.playing = true; S.islandMode = 'music'; render(); }));
+  // weather
+  $$('[data-city]', root).forEach(b => b.addEventListener('click', () => { S.weatherCity = b.dataset.city!; render(); toast('已切换到' + S.weatherCity); }));
+  $('[data-wx-refresh]', root)?.addEventListener('click', () => { render(); toast('天气已刷新（模拟）'); });
+  // calendar
+  $$('[data-cal-nav]', root).forEach(b => b.addEventListener('click', () => { calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + Number(b.dataset.calNav), 1); render(); }));
+  $('[data-cal-today]', root)?.addEventListener('click', () => { calMonth = new Date(); calSel = new Date().toISOString().slice(0, 10); render(); });
+  $$('[data-cal-day]', root).forEach(b => b.addEventListener('click', () => { calSel = b.dataset.calDay!; render(); }));
+  $('[data-event-add]', root)?.addEventListener('click', () => {
+    const inp = $<HTMLInputElement>('[data-event-input]')!; const v = inp.value.trim(); if (!v) { toast('先输入事件内容'); return; }
+    S.events.push({ id: uid(), date: calSel, title: v }); render(); toast('日程已添加');
+  });
+  // calculator
+  const calcPress = (k: string) => {
+    const st = calcState;
+    try {
+      if (k === 'C') { st.cur = '0'; st.acc = null; st.op = ''; }
+      else if (k === '⌫') st.cur = st.cur.length > 1 ? st.cur.slice(0, -1) : '0';
+      else if (k === '±') st.cur = fmt(-Number(st.cur));
+      else if (k === '%') st.cur = fmt(Number(st.cur) / 100);
+      else if ('+-×÷'.includes(k)) { if (st.acc !== null && st.op && !st.fresh) st.acc = calc(st.acc, st.op, Number(st.cur)); else st.acc = Number(st.cur); st.op = k; st.cur = fmt(st.acc); st.fresh = true; }
+      else if (k === '=') {
+        if (st.acc !== null && st.op) { const r = calc(st.acc, st.op, Number(st.cur)); st.hist.unshift(`${fmt(st.acc)} ${st.op} ${st.cur} = ${fmt(r)}`); st.cur = fmt(r); st.acc = null; st.op = ''; st.fresh = true; }
+      } else { st.cur = st.fresh || st.cur === '0' ? (k === '.' ? '0.' : k) : st.cur + k; st.fresh = false; }
+    } catch { st.cur = '错误：除数不能为零'; st.acc = null; st.op = ''; st.fresh = true; }
+    const out = $('[data-calc-out]'); if (out) out.textContent = st.cur;
+    const hist = $('[data-calc-hist]'); if (hist) hist.innerHTML = st.hist.length ? st.hist.map(h => `<div class="rowline"><span>${esc(h)}</span></div>`).join('') : '<p class="muted">暂无记录</p>';
+    blip(settings.sound, 500);
+  };
+  $$('[data-calc]', root).forEach(b => b.addEventListener('click', () => calcPress(b.dataset.calc!)));
+  $('[data-calc-clear-hist]', root)?.addEventListener('click', () => { calcState.hist = []; render(); });
+  if (S.app === 'calculator') {
+    const kh = (e: KeyboardEvent) => { if (/^[0-9.+\-*/=]$/.test(e.key)||['Enter','Backspace','Escape'].includes(e.key)) e.preventDefault();
+      if (/^[0-9.]$/.test(e.key)) calcPress(e.key);
+      else if (e.key === 'Enter' || e.key === '=') calcPress('=');
+      else if (e.key === 'Backspace') calcPress('⌫');
+      else if (e.key === 'Escape') calcPress('C');
+      else if ('+-'.includes(e.key)) calcPress(e.key);
+      else if (e.key === '*') calcPress('×'); else if (e.key === '/') { e.preventDefault(); calcPress('÷'); }
+    };
+    document.addEventListener('keydown', kh);
+    const chk = window.setInterval(() => { if (S.app !== 'calculator') { document.removeEventListener('keydown', kh); clearInterval(chk); } }, 800); timers.push(chk);
+  }
+  // notes
+  $('[data-note-new]', root)?.addEventListener('click', () => {
+    const n = { id: uid(), title: '新备忘录', body: '', updated: '刚刚' }; S.notes.unshift(n); noteEdit = n.id; render();
+  });
+  $$('[data-note]', root).forEach(b => b.addEventListener('click', () => { noteEdit = b.dataset.note!; render(); }));
+  $('[data-note-back]', root)?.addEventListener('click', () => { noteEdit = ''; render(); });
+  $('[data-note-save]', root)?.addEventListener('click', () => {
+    const n = S.notes.find(x => x.id === noteEdit); if (!n) return;
+    n.title = $<HTMLInputElement>('[data-note-title]')!.value.trim() || '未命名';
+    n.body = $<HTMLTextAreaElement>('[data-note-body]')!.value; n.updated = '刚刚';
+    noteEdit = ''; render(); toast('备忘录已保存');
+  });
+  $('[data-note-del]', root)?.addEventListener('click', () => {
+    const gone = S.notes.find(x => x.id === noteEdit); S.notes = S.notes.filter(x => x.id !== noteEdit); noteEdit = ''; render();
+    toast('备忘录已删除', gone ? { label: '撤销', fn: () => { S.notes.unshift(gone); render(); } } : undefined);
+  });
+  $<HTMLInputElement>('[data-note-search]', root)?.addEventListener('input', e => {
+    const q = (e.target as HTMLInputElement).value.trim();
+    const list = S.notes.filter(n => !q || n.title.includes(q) || n.body.includes(q));
+    $('[data-note-list]')!.innerHTML = list.length ? list.map(n => `<button class="card note-card spot" data-note="${n.id}"><b>${esc(n.title)}</b><p class="muted">${esc(n.updated)} · ${esc(n.body.slice(0, 42))}</p></button>`).join('') : '<div class="empty">没有匹配的备忘录</div>';
+    $$('[data-note-list] [data-note]').forEach(b => b.addEventListener('click', () => { noteEdit = b.dataset.note!; render(); }));
+  });
+  // browser
+  const bGo = (url: string) => {
+    browserHist = browserHist.slice(0, browserIdx + 1); browserHist.push(url); browserIdx = browserHist.length - 1; render();
+    const bar = $('[data-b-load]'); if (bar) { bar.style.width = '18%'; later(260, () => { const b2 = $('[data-b-load]'); if (b2) b2.style.width = '100%'; }); }
+  };
+  $('[data-b-go]', root)?.addEventListener('click', () => bGo($<HTMLInputElement>('[data-b-url]')!.value.trim() || 'concept://home'));
+  $$('[data-b-bookmark]', root).forEach(b => b.addEventListener('click', () => bGo(b.dataset.bBookmark!)));
+  $('[data-b-back]', root)?.addEventListener('click', () => { if (browserIdx > 0) { browserIdx--; render(); } else toast('没有更早的页面'); });
+  $('[data-b-fwd]', root)?.addEventListener('click', () => { if (browserIdx < browserHist.length - 1) { browserIdx++; render(); } else toast('没有更新的页面'); });
+  $$('[data-b-tab]', root).forEach(b => b.addEventListener('click', () => { browserTab = Number(b.dataset.bTab); render(); }));
+  // generic mock
+  let mockCount = 0;
+  $('[data-mock-act]', root)?.addEventListener('click', e => {
+    mockCount++; const c = $('[data-mock-count]'); if (c) c.textContent = `已互动 ${mockCount} 次`;
+    (e.currentTarget as HTMLElement).classList.add('pop'); blip(settings.sound, 760);
+  });
+  $('[data-start-timer]', root)?.addEventListener('click', () => { S.islandMode = 'timer'; S.timerSec = 300; render(); toast('计时器已开始，灵动岛显示倒计时'); });
+  $('[data-start-call]', root)?.addEventListener('click', () => { S.islandMode = 'call'; S.callSec = 0; render(); toast('模拟通话中（不拨打真实电话）'); });
+}
+
+export function init() {
+  applySettings();
+  const route = parseRoute(location.hash || loadJSON(store, 'phone18:lastRoute', '#/lock'));
+  if (route.params.theme && ['light', 'dark', 'glass', 'oled'].includes(route.params.theme)) settings.theme = route.params.theme as Theme;
+  if (route.params.speed) settings.speed = Number(route.params.speed) || 1;
+  if (route.screen === 'app' && route.app) { S.screen = 'app'; S.app = route.app; S.unlocked = true; }
+  else if (route.screen === 'home') { S.screen = 'home'; S.unlocked = true; }
+  else if (route.screen === 'control-center') { S.screen = 'home'; S.unlocked = true; S.overlay = 'control'; }
+  else if (route.screen === 'notification-center') { S.screen = 'home'; S.unlocked = true; S.overlay = 'notifs'; }
+  else if (route.screen === 'app-switcher') { S.screen = 'home'; S.unlocked = true; S.overlay = 'switcher'; }
+  else if (route.screen === 'settings') { S.screen = 'app'; S.app = 'settings'; S.unlocked = true; }
+  render();
+  if (!store.persistent) later(400, () => toast('本地存储不可用，本次状态不会保留'));
+  watchFps(() => { if (!document.documentElement.classList.contains('eco')) { document.documentElement.classList.add('eco'); toast('已开启省电模式（低帧率）'); } });
+  addEventListener('hashchange', () => {
+    const r = parseRoute(location.hash);
+    const cur = routeHash({ screen: S.screen, app: S.app, params: {} });
+    if (location.hash === cur) return;
+    if (r.screen === 'app' && r.app) { S.screen = 'app'; S.app = r.app; S.unlocked = true; }
+    else { S.screen = r.screen === 'settings' ? 'app' : r.screen; if (r.screen === 'settings') S.app = 'settings'; if (r.screen !== 'lock') S.unlocked = true; }
+    S.overlay = r.screen === 'control-center' ? 'control' : r.screen === 'notification-center' ? 'notifs' : r.screen === 'app-switcher' ? 'switcher' : '';
+    if (['control-center', 'notification-center', 'app-switcher'].includes(r.screen)) S.screen = 'home';
+    render();
+  });
+  addEventListener('keydown', e => { if (e.key === 'Escape' && S.overlay) setOverlay(''); });
+}
