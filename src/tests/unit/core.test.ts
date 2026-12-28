@@ -5,6 +5,7 @@ import { createStorage, loadJSON, saveJSON } from '../../lib/storage';
 import { calc, fmt } from '../../lib/calc';
 import { swipeDir, longPressMs } from '../../lib/perf';
 import { progressPct } from '../../motion/progress';
+import { normalizeWallet, defaultWallet, expiryStatus, fmtMoney, sortedCards } from '../../lib/wallet';
 import { normalizeHealth, defaultHealth, ensureToday, weekStats, ringPct, fmtSleep, addDaysISO } from '../../lib/health';
 
 describe('registry', () => {
@@ -204,5 +205,44 @@ describe('health', () => {
     expect(weekStats({ goal: 8000, waterGoal: 2000, days: [] }, today)).toMatchObject({ avg: 0, met: 0, recorded: 0 });
     expect(ringPct(16000, 8000)).toBe(1); expect(ringPct(100, 0)).toBe(0); expect(ringPct(-5, 8000)).toBe(0);
     expect(fmtSleep(0)).toBe('未记录'); expect(fmtSleep(60)).toBe('1 小时 0 分'); expect(fmtSleep(1440)).toBe('24 小时 0 分');
+  });
+});
+
+describe('wallet', () => {
+  const today = '2026-12-29';
+  it('normalize: code tail-only, balance round/clamp, dup first, orphan txn kept, default fallback, caps', () => {
+    const w = normalizeWallet({ defaultId: 'nope', cards: [
+      { id: 'a', kind: 'transit', title: ' 交通卡 ', code: '6222 0212 3456 4821', balance: 3650.6, expiry: '2025-13-40' },
+      { id: 'a', kind: 'member', title: '重复', code: '1111', balance: 1, expiry: '' },
+      { id: 'b', kind: 'coupon', title: '券', code: '12', balance: -50, expiry: '2020-01-01' },
+      { id: 'c', kind: 'hack', title: '脏类型', code: '9999', balance: 1, expiry: '' },
+      { id: 'd', kind: 'ticket', title: '票', code: '7712', balance: 1e12, expiry: '2020-01-01' },
+      'junk' ], txns: [
+      { id: 't1', cardId: 'ghost', label: '孤儿', amount: -500, at: 10 },
+      { id: 't1', cardId: 'a', label: '重复', amount: 100, at: 20 },
+      { id: 't2', cardId: 'a', label: '零元', amount: 0, at: 30 },
+      { id: 't3', cardId: 'a', label: '充值', amount: 1000.4, at: -1 } ] }, today);
+    expect(w.cards.map(c => c.id)).toEqual(['a', 'd']); // code 不足4位/脏 kind 过滤，重复保首
+    expect(w.cards[0]).toMatchObject({ title: '交通卡', code: '4821', balance: 3651, expiry: '' }); // 只留尾号、round、非法到期回空
+    expect(w.cards[1]).toMatchObject({ balance: 100000000, expiry: '2020-01-01' }); // clamp 上限、过去到期保留
+    expect(w.defaultId).toBe('a'); // 指向不存在回落第一张
+    expect(w.txns.map(t => t.id)).toEqual(['t1', 't3']); // 孤儿保留、重复保首、零元过滤、按 at 倒序
+    expect(w.txns[1]).toMatchObject({ amount: 1000, at: 0 });
+    expect(normalizeWallet(null, today).cards).toHaveLength(3); // 整表非对象回种子
+    expect(normalizeWallet({ cards: 'x', txns: 'y', defaultId: 1 }, today).txns).toEqual([]);
+    const many = normalizeWallet({ cards: Array.from({length: 25}, (_, i) => ({ id: 'c'+i, kind: 'member', title: '卡'+i, code: '000'+i, balance: 0, expiry: '' })),
+      txns: Array.from({length: 60}, (_, i) => ({ id: 'x'+i, cardId: 'c0', label: '', amount: 1, at: i })), defaultId: 'c3' }, today);
+    expect(many.cards).toHaveLength(20); expect(many.txns).toHaveLength(50);
+    expect(many.txns[0]!.id).toBe('x59'); expect(many.defaultId).toBe('c3');
+    expect(sortedCards(many)[0]!.id).toBe('c3'); // 默认置顶
+  });
+  it('expiry boundaries + fmtMoney sign', () => {
+    expect(expiryStatus(today, today).status).toBe('today'); // 今天到期=最后一天，非过期
+    expect(expiryStatus(addDaysISO(today, 7), today).status).toBe('soon');
+    expect(expiryStatus(addDaysISO(today, 8), today).status).toBe('ok');
+    expect(expiryStatus(addDaysISO(today, -1), today).status).toBe('expired');
+    expect(expiryStatus('', today).status).toBe('none');
+    expect(fmtMoney(3650)).toBe('¥36.50'); expect(fmtMoney(-500)).toBe('-¥5.00'); expect(fmtMoney(0)).toBe('¥0.00');
+    expect(defaultWallet(today).cards[1]!.expiry).toBe(addDaysISO(today, 5)); // 种子相对今天
   });
 });

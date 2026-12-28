@@ -14,6 +14,7 @@ import { localISO, isValidISODate, formatTemp, dayLabel } from './lib/datetime';
 import { normalizeBrowserUrl, browserTitle } from './lib/browser';
 import { PLACES, placeById, routePlan, fmtDistance, navProgress, MODE_NAMES as TRAVEL_NAMES, type TravelMode, type RoutePlan } from './lib/maps';
 import { normalizeHealth, defaultHealth, ensureToday, weekWindow, weekStats, ringPct, fmtSleep, validHeart, STEPS_MAX, WATER_MAX, SLEEP_MAX, type HealthState } from './lib/health';
+import { normalizeWallet, defaultWallet, expiryStatus, sortedCards, fmtMoney, moneyLabel, KIND_META as WALLET_KIND, CARD_KINDS as WALLET_KINDS, CARDS_MAX, TXNS_MAX, BALANCE_MAX, type WalletState, type CardKind } from './lib/wallet';
 import { FILE_KINDS, FILE_QUOTA, KIND_META, fmtSize, utf8Bytes, validFileName, uniqueName, visibleFiles, storageUsed, trashUsed, type FileItem, type FileCat, type FileSort } from './lib/files';
 
 type Theme = 'light' | 'dark' | 'glass' | 'oled';
@@ -87,6 +88,7 @@ const S = {
   maps: loadJSON<unknown>(store, 'phone18:maps', { favs: [], recents: [] }) as { favs: string[]; recents: string[] },
   files: loadJSON<unknown>(store, 'phone18:files', defaultFiles()) as FileItem[],
   health: loadJSON<unknown>(store, 'phone18:health', null) as HealthState,
+  wallet: loadJSON<unknown>(store, 'phone18:wallet', null) as WalletState,
   timerSec: 300, callSec: 0,
 };
 const TRACKS = [
@@ -169,6 +171,8 @@ S.files = Array.isArray(S.files) ? S.files.filter(f => f && typeof f.id === 'str
       trashedAt: f.trashed === true && Number.isFinite(f.trashedAt) && f.trashedAt >= 0 ? f.trashedAt : 0, content }; }) : defaultFiles();
 // 健康校验：字段独立回退（goal 脏不连累 days）、同日取首、未来日期丢弃；ensureToday 幂等补今日
 S.health = normalizeHealth(S.health, localISO(new Date())); ensureToday(S.health, localISO(new Date()));
+// 钱包校验：逐条过滤、code 只留尾号、余额分整数 clamp、txns 全局上限、defaultId 回落
+S.wallet = normalizeWallet(S.wallet, localISO(new Date()));
 { const seen: FileItem[] = []; S.files.forEach(f => { f.name = uniqueName(f.name, seen, f.id); seen.push(f); }); } // 截断/脏数据造成的重名载入消歧自愈
 const mailUnread = () => S.mails.filter(m => m.folder === 'inbox' && !m.read).length; // 未读单一真源：仅收件箱未读，归档/星标未读不进角标
 const unreadTotal = () => S.threads.reduce((n, t) => n + t.unread, 0); // 未读单一真源：会话 unread，不与通知中心互串
@@ -242,9 +246,9 @@ function persist() {
   saveJSON(store, 'phone18:control-center', S.cc); saveJSON(store, 'phone18:gallery', S.gallery);
   saveJSON(store, 'phone18:notes', S.notes); saveJSON(store, 'phone18:calendar', S.events);
   saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:recent', S.recent); saveJSON(store, 'phone18:weather', S.weather);
-  saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls); saveJSON(store, 'phone18:alarms', S.alarms); saveJSON(store, 'phone18:mail', S.mails); saveJSON(store, 'phone18:maps', S.maps); saveJSON(store, 'phone18:files', S.files); saveJSON(store, 'phone18:health', S.health);
+  saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls); saveJSON(store, 'phone18:alarms', S.alarms); saveJSON(store, 'phone18:mail', S.mails); saveJSON(store, 'phone18:maps', S.maps); saveJSON(store, 'phone18:files', S.files); saveJSON(store, 'phone18:health', S.health); saveJSON(store, 'phone18:wallet', S.wallet);
   saveJSON(store, 'phone18:lastRoute', location.hash);
-  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta), maps: S.maps, nav: navState ? navState.plan.placeId : '', files: S.files.map(f => f.id), filesTrash: S.files.filter(f => f.trashed).length, health: { goal: S.health.goal, waterGoal: S.health.waterGoal, days: S.health.days.map(d => ({ ...d })) } };
+  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta), maps: S.maps, nav: navState ? navState.plan.placeId : '', files: S.files.map(f => f.id), filesTrash: S.files.filter(f => f.trashed).length, health: { goal: S.health.goal, waterGoal: S.health.waterGoal, days: S.health.days.map(d => ({ ...d })) }, wallet: { cards: S.wallet.cards.map(c => c.id), defaultId: S.wallet.defaultId, txns: S.wallet.txns.length } };
 }
 function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
@@ -502,6 +506,38 @@ function fileListHTML(): string { const list = curFiles();
       ? `<button class="iconbtn" data-file-restore="${f.id}" aria-label="恢复 ${esc(f.name)}">↩</button><button class="iconbtn" data-file-purge="${f.id}" aria-label="彻底删除 ${esc(f.name)}">✕</button>`
       : `<button class="iconbtn" data-file-fav="${f.id}" aria-pressed="${f.fav}" aria-label="${f.fav ? '取消收藏' : '收藏'} ${esc(f.name)}">${f.fav ? '★' : '☆'}</button><button class="iconbtn" data-file-del="${f.id}" aria-label="删除 ${esc(f.name)}（移到最近删除）">✕</button>`}
     </div>`; }).join(''); }
+// 钱包内存态（不持久化）：详情 id 保留、加卡草稿离开丢弃；余额单一真源 card.balance，流水仅展示
+let walletOpen = ''; let walletForm = false;
+const freshWalletDraft = () => ({ title: '', kind: 'transit' as CardKind, code: '', expiry: '' });
+let walletDraft = freshWalletDraft(); let walletErr = ''; let lastWalletActAt = 0;
+const walletCardLabel = (c: WalletState['cards'][number], today: string) => {
+  const ex = expiryStatus(c.expiry, today);
+  return `${c.title}，${WALLET_KIND[c.kind].label}，尾号 ${c.code}，余额 ${moneyLabel(c.balance)}${S.wallet.defaultId === c.id ? '，默认卡' : ''}${ex.status === 'none' ? '' : '，' + ex.label}`;
+};
+function walletTxnHTML(t: WalletState['txns'][number]): string {
+  const card = S.wallet.cards.find(c => c.id === t.cardId);
+  return `<div class="listrow"><span style="flex:1;min-width:0"><b>${esc(t.label || '模拟交易')}</b><br><span class="muted">${card ? esc(card.title) : '已删除卡'} · ${esc(msgWhen(t.at))}</span></span>
+    <b aria-label="${t.amount > 0 ? '收入' : '支出'} ${moneyLabel(Math.abs(t.amount))}">${t.amount > 0 ? '+' : ''}${fmtMoney(t.amount)}</b></div>`;
+}
+function walletApply(cardId: string, amount: number, label: string): boolean { // 单一出口：校验余额→改余额→写流水→带撤销 toast（txnId 精确移除+增量回滚，余额不足拒绝撤销）
+  const card = S.wallet.cards.find(c => c.id === cardId); if (!card) return false;
+  const next = card.balance + amount;
+  if (next < 0) { toast(`余额不足：${card.title} 仅剩 ${fmtMoney(card.balance)}（模拟）`); return false; }
+  if (next > BALANCE_MAX) { toast('余额已达上限（模拟）'); return false; }
+  const txn = { id: uid(), cardId, label, amount, at: Date.now() };
+  card.balance = next; S.wallet.txns = [txn, ...S.wallet.txns].slice(0, TXNS_MAX); // 全局上限丢最旧，余额不靠流水派生
+  announce(`wallet:${cardId}:${next}`, `${card.title} 余额 ${moneyLabel(next)}`);
+  render();
+  let undone = false;
+  toast(`${label} ${fmtMoney(amount)}，${card.title} 余额 ${fmtMoney(next)}（模拟）`, { label: '撤销', fn: () => {
+    if (undone) return; undone = true;
+    const t = S.wallet.txns.find(x => x.id === txn.id); const c = S.wallet.cards.find(x => x.id === cardId);
+    if (!t || !c) return; // 流水已被上限挤掉/卡已删：no-op，不凭空改余额
+    if (c.balance - t.amount < 0) { toast('余额不足，无法撤销该笔（后续消费已花掉）'); return; }
+    c.balance -= t.amount; S.wallet.txns = S.wallet.txns.filter(x => x.id !== t.id); render();
+    toast(`已撤销${label}，${c.title} 余额 ${fmtMoney(c.balance)}（模拟）`); } });
+  return true;
+}
 function appHTML(id: string): string {
   switch (id) {
     case 'camera': { const vis = galVisible(); const latest = vis[vis.length - 1];
@@ -826,6 +862,47 @@ function appHTML(id: string): string {
         <div class="seg" style="margin-top:0">${stepBtn('wgoal-250', '饮水目标减少 250 毫升', S.health.waterGoal <= 250)}${stepBtn('wgoal+250', '饮水目标增加 250 毫升', S.health.waterGoal >= 10000)}</div></div>
       <p class="muted" style="padding:0 18px 18px">本地模拟数据，不连接真实健康设备，不构成健康建议。步数/睡眠用反向按钮调整；饮水 +250 可撤销。</p>
       </div></div>`; }
+    case 'wallet': { const today = localISO(new Date()); const cards = sortedCards(S.wallet);
+      const cur = S.wallet.cards.find(c => c.id === walletOpen);
+      if (cur) { const ex = expiryStatus(cur.expiry, today); const mine = S.wallet.txns.filter(t => t.cardId === cur.id);
+        const canTop = cur.kind === 'transit' || cur.kind === 'member';
+        return `<div class="appview" data-testid="app-wallet">${appHead('钱包', '<button class="iconbtn" data-wallet-back aria-label="返回卡包列表">‹</button>')}<div class="scroll">
+        <div class="card spot" style="text-align:center;padding:24px 18px"><div style="font-size:44px" aria-hidden="true">${WALLET_KIND[cur.kind].icon}</div>
+          <b style="font-size:20px">${esc(cur.title)}</b>${S.wallet.defaultId === cur.id ? ' <span class="muted">· 默认卡</span>' : ''}
+          <p class="muted" style="margin:6px 0">${WALLET_KIND[cur.kind].label} · 尾号 ${cur.code} · ${ex.label}</p>
+          <b style="font-size:30px" data-testid="wallet-balance" aria-label="余额 ${moneyLabel(cur.balance)}">${fmtMoney(cur.balance)}</b>
+          <p class="muted">模拟余额，不产生真实支付</p>
+          ${canTop ? `<div class="seg" style="justify-content:center">
+            <button data-wallet-act="top10" data-testid="wallet-top10">模拟充值 ¥10</button>
+            <button data-wallet-act="top50" data-testid="wallet-top50">模拟充值 ¥50</button>
+            <button data-wallet-act="spend5" data-testid="wallet-spend5" ${cur.balance < 500 ? 'disabled' : ''}>模拟消费 ¥5</button></div>`
+          : cur.kind === 'coupon' ? `<div class="seg" style="justify-content:center"><button class="primary" data-wallet-act="redeem" data-testid="wallet-redeem" ${cur.balance <= 0 ? 'disabled' : ''}>模拟核销（抵扣 ${fmtMoney(cur.balance)}）</button></div>`
+          : '<p class="muted">入场时出示尾号（模拟票证，无真实效力）</p>'}
+          <div class="seg" style="justify-content:center">
+            ${S.wallet.defaultId !== cur.id ? '<button data-wallet-act="default" data-testid="wallet-set-default">设为默认卡</button>' : ''}
+            <button data-wallet-act="delete" data-testid="wallet-delete" aria-label="删除 ${esc(cur.title)}">删除此卡</button></div></div>
+        <div class="card"><b>本卡交易记录</b>${mine.length ? mine.map(walletTxnHTML).join('') : '<p class="muted">暂无记录</p>'}</div>
+        </div></div>`; }
+      return `<div class="appview" data-testid="app-wallet">${appHead('钱包', '<button class="iconbtn" data-wallet-add-toggle data-testid="wallet-add-toggle" aria-expanded="' + walletForm + '" aria-label="' + (walletForm ? '收起添加卡片' : '添加卡片') + '">＋</button>')}<div class="scroll">
+      <p class="muted" style="padding:4px 18px 0" data-testid="wallet-disclaimer">本地模拟卡包：余额与交易均为模拟，不产生真实支付，不保存完整卡号（仅尾号）。</p>
+      ${walletForm ? `<div class="card"><b>添加卡片（模拟）</b>
+        <input class="field" style="margin-top:10px" data-wallet-title value="${esc(walletDraft.title)}" placeholder="名称，如：健身房会员卡" aria-label="卡片名称" maxlength="30" ${walletErr === 'title' ? 'aria-invalid="true" aria-describedby="wallet-err"' : ''}>
+        <div class="seg" role="group" aria-label="卡片类型">${WALLET_KINDS.map(k => `<button data-wallet-kind="${k}" aria-pressed="${walletDraft.kind === k}">${WALLET_KIND[k].icon} ${WALLET_KIND[k].label}</button>`).join('')}</div>
+        <input class="field" data-wallet-code value="${esc(walletDraft.code)}" placeholder="尾号 4 位数字" aria-label="尾号 4 位数字" inputmode="numeric" maxlength="4" ${walletErr === 'code' ? 'aria-invalid="true" aria-describedby="wallet-err"' : ''}>
+        <label class="muted" style="display:block;margin:10px 0 4px">有效期（可选）<input class="field" type="date" data-wallet-expiry value="${esc(walletDraft.expiry)}" aria-label="有效期（可选）" ${walletErr === 'expiry' ? 'aria-invalid="true" aria-describedby="wallet-err"' : ''}></label>
+        ${walletErr ? `<p id="wallet-err" role="alert" style="color:#ff453a;margin:6px 0">${walletErr === 'title' ? '请填写卡片名称' : walletErr === 'code' ? '尾号须为 4 位数字' : '有效期格式不正确'}</p>` : ''}
+        <div class="seg"><button class="primary" data-wallet-add data-testid="wallet-add">添加</button>
+        <button data-wallet-add-cancel>取消</button></div></div>` : ''}
+      ${cards.length ? cards.map(c => { const ex = expiryStatus(c.expiry, today);
+        return `<div class="thread-row"><button class="thread-main" data-wallet-card="${c.id}" aria-label="${esc(walletCardLabel(c, today))}">
+          <span style="font-size:24px" aria-hidden="true">${WALLET_KIND[c.kind].icon}</span>
+          <span style="flex:1;min-width:0"><b>${esc(c.title)}</b>${S.wallet.defaultId === c.id ? ' <span class="muted">· 默认</span>' : ''}
+          <span class="thread-preview">${WALLET_KIND[c.kind].label} · 尾号 ${c.code}${ex.status === 'expired' || ex.status === 'today' || ex.status === 'soon' ? ' · ' + ex.label : ''}</span></span>
+          <b>${fmtMoney(c.balance)}</b></button>
+          ${S.wallet.defaultId !== c.id ? `<button class="iconbtn" data-wallet-default="${c.id}" aria-label="将 ${esc(c.title)} 设为默认卡">☆</button>` : ''}</div>`; }).join('')
+        : '<div class="empty" data-testid="wallet-empty">卡包是空的，点右上角 ＋ 添加模拟卡片</div>'}
+      <div class="card"><b>全部交易记录</b>${S.wallet.txns.length ? S.wallet.txns.map(walletTxnHTML).join('') : '<p class="muted">暂无记录，充值/消费后显示在这里（模拟）</p>'}</div>
+      </div></div>`; }
     default: { const a = appById(id); if (!a) return `<div class="appview">${appHead('应用')}<div class="empty">应用不存在</div></div>`;
       return `<div class="appview" data-testid="app-${id}">${appHead(a.name)}<div class="scroll">
       <div class="card spot" style="text-align:center;padding:30px 18px"><div style="font-size:56px">${a.icon}</div>
@@ -840,7 +917,7 @@ function selectorFor(el: Element | null): string {
   if (!el || el === document.body) return '';
   const d = (el as HTMLElement).dataset || {};
   if (d.testid) return `[data-testid="${d.testid}"]`;
-  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill','timerPreset','swAct','alarmToggle','alarmDel','mailOpen','mailStar','mailTab','mapPlace','mapCat','mapMode','mapFav','mapStart','file','fileFav','fileCat','fileSort','fileDel','fileRestore','filePurge','healthAct']) {
+  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill','timerPreset','swAct','alarmToggle','alarmDel','mailOpen','mailStar','mailTab','mapPlace','mapCat','mapMode','mapFav','mapStart','file','fileFav','fileCat','fileSort','fileDel','fileRestore','filePurge','healthAct','walletCard','walletAct','walletKind','walletDefault']) {
     if (k in d) { const attr = 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); return d[k] ? `[${attr}="${d[k]}"]` : `[${attr}]`; }
   }
   const label = el.getAttribute('aria-label');
@@ -853,6 +930,10 @@ function render() {
   if (camRec.on && !(S.screen === 'app' && S.app === 'camera' && !S.overlay)) pendingToast = stopCamRec();
   if (msgThread && !S.threads.some(t => t.id === msgThread)) { msgThread = ''; msgDraft = ''; }
   if (mailOpen && !S.mails.some(m => m.id === mailOpen)) mailOpen = '';
+  if (walletOpen && !S.wallet.cards.some(c => c.id === walletOpen)) walletOpen = '';
+  if (walletForm && !(S.screen === 'app' && S.app === 'wallet' && !S.overlay)) { // 离开钱包/开浮层：加卡草稿统一丢弃
+    if (walletDraft.title.trim() || walletDraft.code.trim() || walletDraft.expiry) pendingToast = '加卡草稿已丢弃';
+    walletForm = false; walletDraft = freshWalletDraft(); walletErr = ''; }
   if (fileOpen && !S.files.some(f => f.id === fileOpen)) { fileOpen = ''; fileDraft = null; }
   if (fileDraft && !(S.screen === 'app' && S.app === 'files' && !S.overlay)) { // 离开文件/开浮层：详情 id 保留，编辑草稿统一丢弃
     if (fileDirty()) pendingToast = '文件未保存修改已丢弃'; fileDraft = null; }
@@ -1253,9 +1334,9 @@ function closeResetDialog() {
   (resetTriggerSel ? $(resetTriggerSel) : null)?.focus(); // 触发按钮重建后按选择器重查
 }
 function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏，逐项列清单必然漏
-  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls', 'alarms', 'mail', 'maps', 'files', 'health'].forEach(k => store.remove('phone18:' + k));
+  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls', 'alarms', 'mail', 'maps', 'files', 'health', 'wallet'].forEach(k => store.remove('phone18:' + k));
   pendingReplies.forEach(h => clearTimeout(h)); pendingReplies.clear(); // reset 后旧回复不复活
-  S.health = defaultHealth(localISO(new Date())); heartDraft = ''; heartErr = false; S.threads = defaultThreads(); S.mails = defaultMails(); S.maps = { favs: [], recents: [] }; S.files = defaultFiles(); fileCat = 'all'; fileQuery = ''; fileSort = 'recent'; fileOpen = ''; fileDraft = null; lastFileCreateAt = 0; pendingFileFocus = false; navState = null; mapQuery = ''; mapCat = '全部'; mapSel = 'park'; mapMode = 'walk'; mailFolder = 'inbox'; mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; mailQuery = ''; lastMailSendAt = 0; S.calls = []; S.alarms = [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]; sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] }; alarmDraft = { time: '', label: '' }; stopTimer(); msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
+  S.health = defaultHealth(localISO(new Date())); heartDraft = ''; heartErr = false; S.wallet = defaultWallet(localISO(new Date())); walletOpen = ''; walletForm = false; walletDraft = freshWalletDraft(); walletErr = ''; lastWalletActAt = 0; S.threads = defaultThreads(); S.mails = defaultMails(); S.maps = { favs: [], recents: [] }; S.files = defaultFiles(); fileCat = 'all'; fileQuery = ''; fileSort = 'recent'; fileOpen = ''; fileDraft = null; lastFileCreateAt = 0; pendingFileFocus = false; navState = null; mapQuery = ''; mapCat = '全部'; mapSel = 'park'; mapMode = 'walk'; mailFolder = 'inbox'; mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; mailQuery = ''; lastMailSendAt = 0; S.calls = []; S.alarms = [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]; sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] }; alarmDraft = { time: '', label: '' }; stopTimer(); msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
   Object.assign(settings, { theme: 'light', speed: 1, reduced: systemReduced(), reducedManual: false, sound: true });
   S.notifs = defaultNotifs(); S.notes = defaultNotes();
   S.gallery = { count: 12, favs: [1, 4], shots: 0, deleted: [], meta: {} }; galView = -1; galZoom = 1; galSel.clear(); galSelect = false;
@@ -1766,6 +1847,67 @@ function bindApps(root: HTMLElement) {
       else S.health.goal = Math.min(30000, Math.max(1000, S.health.goal + (act.endsWith('+1000') ? 1000 : -1000)));
       render(); return; }
   }));
+  // wallet（余额分整数单一真源；删卡不级联删流水，孤儿流水标已删除卡；撤销按 txnId 精确移除）
+  const walletGuard = () => { const now = Date.now(); if (now - lastWalletActAt < 250) return false; lastWalletActAt = now; return true; };
+  $$('[data-wallet-card]', root).forEach(b => b.addEventListener('click', () => { walletOpen = b.dataset.walletCard!; render(); $('[data-wallet-back]')?.focus(); }));
+  $$('[data-wallet-default]', root).forEach(b => b.addEventListener('click', () => {
+    const c = S.wallet.cards.find(x => x.id === b.dataset.walletDefault); if (!c) return;
+    S.wallet.defaultId = c.id; render(); $(`[data-wallet-card="${c.id}"]`)?.focus(); toast(`${c.title} 已设为默认卡`); }));
+  $('[data-wallet-back]', root)?.addEventListener('click', () => { const backId = walletOpen; walletOpen = ''; render(); $(`[data-wallet-card="${backId}"]`)?.focus(); });
+  $('[data-wallet-add-toggle]', root)?.addEventListener('click', () => {
+    if (walletForm) { const dirty = walletDraft.title.trim() || walletDraft.code.trim() || walletDraft.expiry;
+      walletForm = false; walletDraft = freshWalletDraft(); walletErr = ''; render(); $('[data-testid="wallet-add-toggle"]')?.focus();
+      if (dirty) toast('加卡草稿已丢弃'); return; }
+    walletForm = true; render(); $<HTMLInputElement>('[data-wallet-title]')?.focus(); });
+  $('[data-wallet-add-cancel]', root)?.addEventListener('click', () => {
+    const dirty = walletDraft.title.trim() || walletDraft.code.trim() || walletDraft.expiry;
+    walletForm = false; walletDraft = freshWalletDraft(); walletErr = ''; render(); $('[data-testid="wallet-add-toggle"]')?.focus();
+    if (dirty) toast('加卡草稿已丢弃'); });
+  $<HTMLInputElement>('[data-wallet-title]', root)?.addEventListener('input', e => { walletDraft.title = (e.target as HTMLInputElement).value; });
+  $<HTMLInputElement>('[data-wallet-code]', root)?.addEventListener('input', e => { walletDraft.code = (e.target as HTMLInputElement).value; });
+  $<HTMLInputElement>('[data-wallet-expiry]', root)?.addEventListener('input', e => { walletDraft.expiry = (e.target as HTMLInputElement).value; });
+  $$('[data-wallet-kind]', root).forEach(b => b.addEventListener('click', () => { walletDraft.kind = b.dataset.walletKind as CardKind; render(); }));
+  $('[data-wallet-add]', root)?.addEventListener('click', () => {
+    if (!walletGuard()) return;
+    const title = walletDraft.title.trim().slice(0, 30);
+    if (!title) { walletErr = 'title'; render(); $<HTMLInputElement>('[data-wallet-title]')?.focus(); return; }
+    if (!/^\d{4}$/.test(walletDraft.code.trim())) { walletErr = 'code'; render(); $<HTMLInputElement>('[data-wallet-code]')?.focus(); return; }
+    if (walletDraft.expiry && !isValidISODate(walletDraft.expiry)) { walletErr = 'expiry'; render(); $<HTMLInputElement>('[data-wallet-expiry]')?.focus(); return; }
+    if (S.wallet.cards.length >= CARDS_MAX) { toast(`卡片已达 ${CARDS_MAX} 张上限`); return; }
+    const card = { id: uid(), kind: walletDraft.kind, title, code: walletDraft.code.trim(), balance: 0, expiry: walletDraft.expiry };
+    S.wallet.cards.push(card);
+    if (!S.wallet.defaultId) S.wallet.defaultId = card.id; // 首张自动默认，已有卡不抢默认
+    walletForm = false; walletDraft = freshWalletDraft(); walletErr = ''; render();
+    $(`[data-wallet-card="${card.id}"]`)?.focus(); toast(`已添加 ${title}（模拟）`); });
+  $$('[data-wallet-act]', root).forEach(b => b.addEventListener('click', () => {
+    const act = b.dataset.walletAct!; const card = S.wallet.cards.find(c => c.id === walletOpen); if (!card) return;
+    if (act === 'default') { S.wallet.defaultId = card.id; render(); $('[data-wallet-back]')?.focus(); toast(`${card.title} 已设为默认卡`); return; }
+    if (act === 'delete') {
+      if (!walletGuard()) return;
+      const idx = S.wallet.cards.findIndex(c => c.id === card.id);
+      const snap = { ...card }; const prevDefaultId = S.wallet.defaultId;
+      const order = sortedCards(S.wallet); const pos = order.findIndex(c => c.id === card.id);
+      const neighbor = order[pos + 1] ?? order[pos - 1];
+      S.wallet.cards = S.wallet.cards.filter(c => c.id !== card.id); // 流水保留，成孤儿标已删除卡
+      const fallbackId = S.wallet.defaultId === card.id ? (S.wallet.cards[0]?.id ?? '') : S.wallet.defaultId;
+      S.wallet.defaultId = fallbackId; walletOpen = ''; render();
+      (neighbor ? $(`[data-wallet-card="${neighbor.id}"]`) : $('[data-testid="wallet-add-toggle"]'))?.focus();
+      let undone = false;
+      toast(prevDefaultId === card.id && fallbackId
+        ? `已删除 ${snap.title}，默认卡已切换为 ${S.wallet.cards.find(c => c.id === fallbackId)?.title}（模拟）`
+        : `已删除 ${snap.title}（模拟）`, { label: '撤销', fn: () => {
+        if (undone) return; undone = true;
+        if (S.wallet.cards.some(c => c.id === snap.id)) return;
+        S.wallet.cards.splice(Math.min(idx, S.wallet.cards.length), 0, snap);
+        if (prevDefaultId === snap.id && S.wallet.defaultId === fallbackId) S.wallet.defaultId = snap.id; // 窗口内新设默认不覆盖
+        render(); $(`[data-wallet-card="${snap.id}"]`)?.focus(); } });
+      return; }
+    if (!walletGuard()) return;
+    if (act === 'top10') walletApply(card.id, 1000, '模拟充值');
+    else if (act === 'top50') walletApply(card.id, 5000, '模拟充值');
+    else if (act === 'spend5') walletApply(card.id, -500, '模拟消费');
+    else if (act === 'redeem' && card.balance > 0) walletApply(card.id, -card.balance, '模拟核销');
+  }));
   // generic mock
   let mockCount = 0;
   $('[data-mock-act]', root)?.addEventListener('click', e => {
@@ -1914,6 +2056,12 @@ export function init() {
       if (ae1?.dataset && 'fileSearch' in ae1.dataset) { if (fileQuery) { fileQuery = ''; render(); $<HTMLInputElement>('[data-file-search]')?.focus(); } else ae1.blur(); return; }
       if (fileOpen && fileDirty()) { const f = S.files.find(x => x.id === fileOpen); fileDraft = f ? { name: f.name, content: f.content } : null; render(); toast('文件未保存修改已丢弃'); return; }
       if (fileOpen) { const backId = fileOpen; fileOpen = ''; fileDraft = null; render(); $(`[data-file="${backId}"]`)?.focus(); }
+      return; }
+    if (e.key === 'Escape' && S.screen === 'app' && S.app === 'wallet') { // 分层：加卡表单丢草稿 > 详情回列表
+      if (walletForm) { const dirty = walletDraft.title.trim() || walletDraft.code.trim() || walletDraft.expiry;
+        walletForm = false; walletDraft = freshWalletDraft(); walletErr = ''; render(); $('[data-testid="wallet-add-toggle"]')?.focus();
+        if (dirty) toast('加卡草稿已丢弃'); return; }
+      if (walletOpen) { const backId = walletOpen; walletOpen = ''; render(); $(`[data-wallet-card="${backId}"]`)?.focus(); }
       return; }
     if (e.key === 'Escape' && S.screen === 'app' && S.app === 'maps') {
       const ae0 = document.activeElement as HTMLElement | null;

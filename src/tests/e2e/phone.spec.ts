@@ -1271,3 +1271,87 @@ test('round14 health: dirty healing field-independent, dup-date first, future dr
   await expect(page.getByTestId('health-steps')).toHaveText('0');
   await expect(page.getByTestId('health-sleep')).toContainText('未记录');
 });
+
+test('round15 wallet: topup/spend undo by txn, add validation, default, delete-undo restores default, redeem', async ({ page }) => {
+  await unlock(page);
+  await page.locator('[data-home-page="1"]').click();
+  await page.getByTestId('app-wallet').click();
+  await expect(page.getByTestId('app-wallet')).toBeVisible();
+  await expect(page.getByTestId('wallet-disclaimer')).toContainText('不产生真实支付');
+  await expect(page.locator('[data-wallet-card="w-transit"]')).toHaveAttribute('aria-label', /城市交通卡.*余额 36\.50 元.*默认卡/);
+  await expect(page.locator('[data-wallet-card="w-coffee"]')).toContainText('天后到期');
+  // 详情：充值/消费/撤销按 txn 精确移除
+  await page.locator('[data-wallet-card="w-transit"]').click();
+  await expect(page.getByTestId('wallet-balance')).toHaveText('¥36.50');
+  await page.getByTestId('wallet-top50').click();
+  await expect(page.getByTestId('wallet-balance')).toHaveText('¥86.50');
+  await page.waitForTimeout(300);
+  await page.getByTestId('wallet-spend5').click();
+  await expect(page.getByTestId('wallet-balance')).toHaveText('¥81.50');
+  await page.locator('.toast button').click({ force: true }); // 撤销消费
+  await expect(page.getByTestId('wallet-balance')).toHaveText('¥86.50');
+  await expect(page.getByTestId('app-wallet')).toContainText('模拟充值');
+  // Esc 回列表焦点落原行
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-wallet-card="w-transit"]')).toBeFocused();
+  // 加卡校验：尾号非 4 位 aria-invalid；合法添加不抢默认
+  await page.getByTestId('wallet-add-toggle').click();
+  await page.locator('[data-wallet-title]').fill('健身房会员卡');
+  await page.locator('[data-wallet-code]').fill('12');
+  await page.waitForTimeout(300);
+  await page.getByTestId('wallet-add').click();
+  await expect(page.locator('[data-wallet-code]')).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.locator('#wallet-err')).toContainText('4 位数字');
+  await page.locator('[data-wallet-code]').fill('5566');
+  await page.locator('[data-wallet-kind="member"]').click();
+  await page.waitForTimeout(300);
+  await page.getByTestId('wallet-add').click();
+  await expect(page.getByTestId('app-wallet')).toContainText('健身房会员卡');
+  await expect(page.locator('[data-wallet-card="w-transit"]')).toHaveAttribute('aria-label', /默认卡/);
+  // 优惠券核销 + 撤销恢复
+  await page.locator('[data-wallet-card="w-coffee"]').click();
+  await expect(page.getByTestId('wallet-balance')).toHaveText('¥15.00');
+  await page.waitForTimeout(300);
+  await page.getByTestId('wallet-redeem').click();
+  await expect(page.getByTestId('wallet-balance')).toHaveText('¥0.00');
+  await page.locator('.toast button').click({ force: true });
+  await expect(page.getByTestId('wallet-balance')).toHaveText('¥15.00');
+  await page.keyboard.press('Escape');
+  // 删默认卡：默认回落第一张，撤销恢复卡+默认
+  await page.locator('[data-wallet-card="w-transit"]').click();
+  await page.waitForTimeout(300);
+  await page.getByTestId('wallet-delete').click();
+  await expect(page.locator('[data-wallet-card="w-transit"]')).toHaveCount(0);
+  await expect(page.locator('.toast')).toContainText('默认卡已切换为');
+  await page.locator('.toast button').click({ force: true });
+  await expect(page.locator('[data-wallet-card="w-transit"]')).toHaveAttribute('aria-label', /默认卡/);
+  // 持久化
+  await page.reload();
+  await expect(page.getByTestId('app-wallet')).toBeVisible();
+  await expect(page.getByTestId('app-wallet')).toContainText('健身房会员卡');
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('phone18:wallet') || '{}'));
+  expect(stored.cards.find((c: { id: string }) => c.id === 'w-transit').balance).toBe(8650);
+  expect(stored.defaultId).toBe('w-transit');
+});
+
+test('round15 wallet: dirty healing, code tail-only, orphan txn, expired badge, default fallback', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('phone18:wallet', JSON.stringify({ defaultId: 'nope', cards: [
+    { id: 'x1', kind: 'transit', title: '<b>旧交通卡</b>', code: '6222021234564821', balance: 1234.6, expiry: '2020-01-01' },
+    { id: 'x2', kind: 'coupon', title: '残缺券', code: '12', balance: 100, expiry: '' },
+    { id: 'x3', kind: 'hack', title: '脏卡', code: '9999', balance: 100, expiry: '' } ], txns: [
+    { id: 'g1', cardId: 'ghost', label: '历史消费', amount: -500, at: Date.now() - 1000 },
+    { id: 'g2', cardId: 'x1', label: '零元', amount: 0, at: Date.now() } ] })));
+  await page.reload(); await unlock(page);
+  await page.locator('[data-home-page="1"]').click();
+  await page.getByTestId('app-wallet').click();
+  await expect(page.getByTestId('app-wallet')).toBeVisible();
+  await expect(page.locator('[data-wallet-card]')).toHaveCount(1); // 残缺/脏卡过滤
+  await expect(page.locator('[data-wallet-card="x1"]')).toContainText('尾号 4821'); // 只留尾号不存全号
+  await expect(page.locator('[data-wallet-card="x1"]')).toContainText('已过期');
+  await expect(page.locator('[data-wallet-card="x1"]')).toHaveAttribute('aria-label', /默认卡/); // defaultId 回落
+  await expect(page.getByTestId('app-wallet')).toContainText('已删除卡'); // 孤儿流水容错
+  await expect(page.getByTestId('app-wallet')).not.toContainText('零元');
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('phone18:wallet') || '{}'));
+  expect(stored.cards).toHaveLength(1); expect(stored.cards[0].balance).toBe(1235); // 自愈写回 round
+  expect(stored.cards[0].code).toBe('4821');
+});
