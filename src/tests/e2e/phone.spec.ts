@@ -1197,3 +1197,77 @@ test('round13 files: dirty healing, quota reject, empty-trash undo', async ({ pa
   expect(stored[0].size).toBe(6);
   expect(stored[0].fav).toBe(false); // 非严格布尔回 false
 });
+
+test('round14 health: ring/water-undo/sleep/heart validation/goals/week chart', async ({ page }) => {
+  await unlock(page);
+  await page.locator('[data-home-page="1"]').click();
+  await page.getByTestId('app-health').click();
+  await expect(page.getByTestId('app-health')).toBeVisible();
+  await expect(page.getByTestId('health-steps')).toHaveText('6240'); // 固定种子，不随时间派生
+  const ring = page.locator('[role="progressbar"][aria-label="今日步数"]');
+  await expect(ring).toHaveAttribute('aria-valuetext', /已走 6240 步，目标 8000 步，78%/);
+  await page.locator('[data-health-act="steps+500"]').click();
+  await expect(page.getByTestId('health-steps')).toHaveText('6740');
+  await expect(page.locator('[data-health-act="steps+500"]')).toBeFocused(); // 焦点留按钮
+  await page.locator('[data-health-act="steps-500"]').click();
+  await expect(page.getByTestId('health-steps')).toHaveText('6240');
+  // 饮水 +250 带撤销（增量减法），减一杯独立
+  await expect(page.getByTestId('health-water')).toContainText('1250 / 2000');
+  await page.getByTestId('health-drink').click();
+  await expect(page.getByTestId('health-water')).toContainText('1500 / 2000');
+  await page.locator('.toast button').click({ force: true });
+  await expect(page.getByTestId('health-water')).toContainText('1250 / 2000');
+  await page.locator('[data-health-act="water-250"]').click();
+  await expect(page.getByTestId('health-water')).toContainText('1000 / 2000');
+  // 睡眠 +/-、心率校验（越界 aria-invalid+错误文案，空=未记录）
+  await expect(page.getByTestId('health-sleep')).toContainText('7 小时 32 分');
+  await page.locator('[data-health-act="sleep+30"]').click();
+  await expect(page.getByTestId('health-sleep')).toContainText('8 小时 2 分');
+  await page.locator('[data-health-heart-input]').fill('500');
+  await page.getByTestId('health-heart-save').click();
+  await expect(page.locator('[data-health-heart-input]')).toHaveAttribute('aria-invalid', 'true');
+  await expect(page.locator('#health-heart-err')).toBeVisible();
+  await expect(page.getByTestId('health-heart')).toContainText('68'); // 越界不落盘
+  await page.locator('[data-health-heart-input]').fill('72');
+  await page.getByTestId('health-heart-save').click();
+  await expect(page.getByTestId('health-heart')).toContainText('72 次/分');
+  // 目标步进 + 周图汇总 label 含今天 + 免责声明可达
+  await page.locator('[data-health-act="goal+1000"]').click();
+  await expect(page.getByTestId('health-goal')).toHaveText('9000');
+  await expect(page.getByTestId('health-week')).toContainText('达标');
+  await expect(page.locator('[role="img"]')).toHaveAttribute('aria-label', /近7天步数：.*今天 6240 步.*平均/);
+  await expect(page.getByTestId('app-health')).toContainText('不构成健康建议');
+  // 持久化：刷新后步数/目标保留
+  await page.reload(); // 路由恢复回健康页
+  await expect(page.getByTestId('app-health')).toBeVisible();
+  await expect(page.getByTestId('health-goal')).toHaveText('9000');
+  await expect(page.getByTestId('health-water')).toContainText('1000 / 2000');
+});
+
+test('round14 health: dirty healing field-independent, dup-date first, future dropped, ensureToday', async ({ page }) => {
+  const today = await page.evaluate(() => { const d = new Date(); const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; });
+  await page.evaluate((t) => localStorage.setItem('phone18:health', JSON.stringify({ goal: 'junk', waterGoal: 260, days: [
+    { date: t, steps: 999999, water: -5, sleepMin: 2000, heart: 29 },
+    { date: t, steps: 1, water: 1, sleepMin: 1, heart: 60 },
+    { date: '2999-01-01', steps: 5, water: 5, sleepMin: 5, heart: 60 },
+    { date: '2026-13-40', steps: 5, water: 5, sleepMin: 5, heart: 60 },
+    'junk' ] })), today);
+  await page.reload(); await unlock(page);
+  await page.locator('[data-home-page="1"]').click();
+  await page.getByTestId('app-health').click();
+  await expect(page.getByTestId('health-steps')).toHaveText('100000'); // 同日取首+clamp，goal 脏不连累 days
+  await expect(page.getByTestId('health-goal')).toHaveText('8000');
+  await expect(page.getByTestId('health-water-goal')).toHaveText('250'); // 就近取整
+  await expect(page.getByTestId('health-heart')).toContainText('未记录'); // heart 29 回未记录
+  await expect(page.locator('[data-health-act="steps+500"]')).toBeDisabled(); // 上限禁用不静默
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('phone18:health') || '{}'));
+  expect(stored.days).toHaveLength(1); // 未来/非法/重复/脏条目全过滤，自愈写回
+  expect(stored.days[0].steps).toBe(100000);
+  // 无今日记录时 ensureToday 补 0（不回种子整表）
+  await page.evaluate(() => localStorage.setItem('phone18:health', JSON.stringify({ goal: 8000, waterGoal: 2000, days: [] })));
+  await page.reload(); // 路由恢复回健康页
+  await expect(page.getByTestId('app-health')).toBeVisible();
+  await expect(page.getByTestId('health-steps')).toHaveText('0');
+  await expect(page.getByTestId('health-sleep')).toContainText('未记录');
+});

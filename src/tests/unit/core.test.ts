@@ -5,6 +5,7 @@ import { createStorage, loadJSON, saveJSON } from '../../lib/storage';
 import { calc, fmt } from '../../lib/calc';
 import { swipeDir, longPressMs } from '../../lib/perf';
 import { progressPct } from '../../motion/progress';
+import { normalizeHealth, defaultHealth, ensureToday, weekStats, ringPct, fmtSleep, addDaysISO } from '../../lib/health';
 
 describe('registry', () => {
   it('>=16 apps, unique ids, fields complete', () => {
@@ -171,5 +172,37 @@ describe('round13 files pure logic', () => {
     expect(visibleFiles(files, 'all', '甲', 'name').map(f => f.id)).toEqual(['a']);
     expect(visibleFiles(files, 'fav', '', 'size').map(f => f.id)).toEqual(['c']);
     expect(storageUsed(files)).toBe(140); // 含回收站
+  });
+});
+
+describe('health', () => {
+  const today = '2026-12-29';
+  it('normalize: field-independent fallback, dup-date first, future/invalid dropped, clamps, heart rules', () => {
+    const h = normalizeHealth({ goal: 'x', waterGoal: 260, days: [
+      { date: today, steps: 999999, water: -5, sleepMin: 2000, heart: 29 },
+      { date: today, steps: 1, water: 1, sleepMin: 1, heart: 60 },
+      { date: '2027-01-01', steps: 5, water: 5, sleepMin: 5, heart: 60 },
+      { date: '2026-13-40', steps: 5, water: 5, sleepMin: 5, heart: 60 },
+      { date: addDaysISO(today, -1), steps: 'a', water: 250.6, sleepMin: 60, heart: 220 },
+      'junk', null ] }, today);
+    expect(h.goal).toBe(8000); // goal 脏独立回退，不连累 days
+    expect(h.waterGoal).toBe(250); // 就近取整到 250 倍数
+    expect(h.days).toHaveLength(2);
+    expect(h.days[0]).toEqual({ date: today, steps: 100000, water: 0, sleepMin: 1440, heart: 0 }); // 同日取首+clamp+heart 29 回未记录
+    expect(h.days[1]).toMatchObject({ steps: 0, water: 251, heart: 220 });
+    expect(normalizeHealth(null, today).days[0]!.date).toBe(today); // 整表非对象回种子，种子相对今天
+    expect(normalizeHealth({ goal: 12345, waterGoal: 2000, days: 'x' }, today)).toMatchObject({ goal: 12000 }); // days 非数组回种子天、goal 保留取整
+  });
+  it('ensureToday idempotent, weekStats rolling window avg over recorded, ringPct/fmtSleep bounds', () => {
+    const h = defaultHealth(today);
+    expect(ensureToday(h, today).steps).toBe(6240); expect(h.days).toHaveLength(7); // 已有今日不补
+    const next = ensureToday(h, addDaysISO(today, 1));
+    expect(next).toMatchObject({ steps: 0, water: 0, heart: 0 }); expect(h.days).toHaveLength(8);
+    const st = weekStats(h, today);
+    expect(st.recorded).toBe(7); expect(st.met).toBe(4); expect(st.max).toBe(11840);
+    expect(st.avg).toBe(Math.round((6240+9105+7320+11840+5480+8600+10230)/7));
+    expect(weekStats({ goal: 8000, waterGoal: 2000, days: [] }, today)).toMatchObject({ avg: 0, met: 0, recorded: 0 });
+    expect(ringPct(16000, 8000)).toBe(1); expect(ringPct(100, 0)).toBe(0); expect(ringPct(-5, 8000)).toBe(0);
+    expect(fmtSleep(0)).toBe('未记录'); expect(fmtSleep(60)).toBe('1 小时 0 分'); expect(fmtSleep(1440)).toBe('24 小时 0 分');
   });
 });

@@ -13,6 +13,7 @@ import { trapFocus } from './lib/a11y';
 import { localISO, isValidISODate, formatTemp, dayLabel } from './lib/datetime';
 import { normalizeBrowserUrl, browserTitle } from './lib/browser';
 import { PLACES, placeById, routePlan, fmtDistance, navProgress, MODE_NAMES as TRAVEL_NAMES, type TravelMode, type RoutePlan } from './lib/maps';
+import { normalizeHealth, defaultHealth, ensureToday, weekWindow, weekStats, ringPct, fmtSleep, validHeart, STEPS_MAX, WATER_MAX, SLEEP_MAX, type HealthState } from './lib/health';
 import { FILE_KINDS, FILE_QUOTA, KIND_META, fmtSize, utf8Bytes, validFileName, uniqueName, visibleFiles, storageUsed, trashUsed, type FileItem, type FileCat, type FileSort } from './lib/files';
 
 type Theme = 'light' | 'dark' | 'glass' | 'oled';
@@ -85,6 +86,7 @@ const S = {
   mails: loadJSON<unknown>(store, 'phone18:mail', defaultMails()) as Mail[],
   maps: loadJSON<unknown>(store, 'phone18:maps', { favs: [], recents: [] }) as { favs: string[]; recents: string[] },
   files: loadJSON<unknown>(store, 'phone18:files', defaultFiles()) as FileItem[],
+  health: loadJSON<unknown>(store, 'phone18:health', null) as HealthState,
   timerSec: 300, callSec: 0,
 };
 const TRACKS = [
@@ -165,6 +167,8 @@ S.files = Array.isArray(S.files) ? S.files.filter(f => f && typeof f.id === 'str
       updatedAt: Number.isFinite(f.updatedAt) && f.updatedAt >= 0 ? f.updatedAt : 0,
       fav: f.fav === true, trashed: f.trashed === true,
       trashedAt: f.trashed === true && Number.isFinite(f.trashedAt) && f.trashedAt >= 0 ? f.trashedAt : 0, content }; }) : defaultFiles();
+// 健康校验：字段独立回退（goal 脏不连累 days）、同日取首、未来日期丢弃；ensureToday 幂等补今日
+S.health = normalizeHealth(S.health, localISO(new Date())); ensureToday(S.health, localISO(new Date()));
 { const seen: FileItem[] = []; S.files.forEach(f => { f.name = uniqueName(f.name, seen, f.id); seen.push(f); }); } // 截断/脏数据造成的重名载入消歧自愈
 const mailUnread = () => S.mails.filter(m => m.folder === 'inbox' && !m.read).length; // 未读单一真源：仅收件箱未读，归档/星标未读不进角标
 const unreadTotal = () => S.threads.reduce((n, t) => n + t.unread, 0); // 未读单一真源：会话 unread，不与通知中心互串
@@ -238,9 +242,9 @@ function persist() {
   saveJSON(store, 'phone18:control-center', S.cc); saveJSON(store, 'phone18:gallery', S.gallery);
   saveJSON(store, 'phone18:notes', S.notes); saveJSON(store, 'phone18:calendar', S.events);
   saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:recent', S.recent); saveJSON(store, 'phone18:weather', S.weather);
-  saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls); saveJSON(store, 'phone18:alarms', S.alarms); saveJSON(store, 'phone18:mail', S.mails); saveJSON(store, 'phone18:maps', S.maps); saveJSON(store, 'phone18:files', S.files);
+  saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls); saveJSON(store, 'phone18:alarms', S.alarms); saveJSON(store, 'phone18:mail', S.mails); saveJSON(store, 'phone18:maps', S.maps); saveJSON(store, 'phone18:files', S.files); saveJSON(store, 'phone18:health', S.health);
   saveJSON(store, 'phone18:lastRoute', location.hash);
-  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta), maps: S.maps, nav: navState ? navState.plan.placeId : '', files: S.files.map(f => f.id), filesTrash: S.files.filter(f => f.trashed).length };
+  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta), maps: S.maps, nav: navState ? navState.plan.placeId : '', files: S.files.map(f => f.id), filesTrash: S.files.filter(f => f.trashed).length, health: { goal: S.health.goal, waterGoal: S.health.waterGoal, days: S.health.days.map(d => ({ ...d })) } };
 }
 function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
@@ -477,6 +481,7 @@ function flushOutbox(): number { // 单一 reconcile 出口、幂等：飞行关
   if (n) announce('mail:flushed:' + Date.now(), `${n} 封排队邮件已发送`);
   return n; }
 // 文件内存态（不持久化）：分类/搜索/排序/详情 id 可保留、编辑草稿离开丢弃
+let heartDraft = ''; let heartErr = false;
 let fileCat = 'all' as FileCat; let fileQuery = ''; let fileSort = 'recent' as FileSort;
 let fileOpen = ''; let fileDraft: { name: string; content: string } | null = null;
 let lastFileCreateAt = 0; let pendingFileFocus = false;
@@ -781,6 +786,46 @@ function appHTML(id: string): string {
           `<button data-file-sort="${k}" aria-pressed="${fileSort === k}">${l}</button>`).join('')}
         ${fileCat === 'trash' && S.files.some(f => f.trashed) ? '<button data-file-empty-trash data-testid="file-empty-trash" style="margin-left:auto">清空最近删除</button>' : ''}</div>
         <div class="scroll" data-file-list>${fileListHTML()}</div></div>`; }
+    case 'health': { const today = localISO(new Date()); const day = ensureToday(S.health, today);
+      const pct = ringPct(day.steps, S.health.goal); const C = 2 * Math.PI * 52;
+      const win = weekWindow(S.health, today); const stats = weekStats(S.health, today);
+      const barMax = Math.max(S.health.goal, stats.max, 1);
+      const wk = '日一二三四五六';
+      const wdOf = (i: number) => wk[(new Date(today + 'T12:00:00').getDay() - 6 + i + 7) % 7];
+      const chartLabel = '近7天步数：' + win.map((d, i) => `${i === 6 ? '今天' : '周' + wdOf(i)} ${d ? d.steps + ' 步' : '无记录'}`).join('，') + `；平均 ${stats.avg} 步，达标 ${stats.met} 天`;
+      const stepBtn = (act: string, label: string, dis: boolean) => `<button data-health-act="${act}" aria-label="${label}" ${dis ? 'disabled' : ''}>${label}</button>`;
+      return `<div class="appview" data-testid="app-health">${appHead('健康')}<div class="scroll">
+      <div class="card" style="text-align:center">
+        <div role="progressbar" aria-label="今日步数" aria-valuemin="0" aria-valuemax="${S.health.goal}" aria-valuenow="${Math.min(day.steps, S.health.goal)}" aria-valuetext="已走 ${day.steps} 步，目标 ${S.health.goal} 步，${Math.round(pct * 100)}%" style="position:relative;width:140px;height:140px;margin:4px auto">
+          <svg width="140" height="140" viewBox="0 0 140 140" aria-hidden="true"><circle cx="70" cy="70" r="52" fill="none" stroke="var(--line)" stroke-width="13"/>
+          <circle cx="70" cy="70" r="52" fill="none" stroke="#ff375f" stroke-width="13" stroke-linecap="round" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - pct)}" transform="rotate(-90 70 70)"/></svg>
+          <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center"><b style="font-size:30px" data-testid="health-steps">${day.steps}</b><span class="muted">步 / 目标 ${S.health.goal}${day.steps >= S.health.goal ? ' · 已达标 🎉' : ''}</span></div>
+        </div>
+        <div class="seg" style="justify-content:center">${stepBtn('steps-500', '减少 500 步', day.steps <= 0)}${stepBtn('steps+500', '增加 500 步', day.steps >= STEPS_MAX)}</div>
+      </div>
+      <div class="card"><b>💧 饮水</b> <span data-testid="health-water">${day.water} / ${S.health.waterGoal} ml</span>
+        <div class="loadbar" style="margin:10px 0" role="progressbar" aria-label="今日饮水" aria-valuemin="0" aria-valuemax="${S.health.waterGoal}" aria-valuenow="${Math.min(day.water, S.health.waterGoal)}" aria-valuetext="已喝 ${day.water} 毫升，目标 ${S.health.waterGoal} 毫升"><i style="width:${Math.min(100, day.water / S.health.waterGoal * 100)}%"></i></div>
+        <div class="seg" style="margin:0">${stepBtn('water-250', '减少一杯 250 毫升', day.water <= 0)}<button class="primary" data-health-act="water+250" data-testid="health-drink" ${day.water >= WATER_MAX ? 'disabled' : ''}>喝一杯 +250ml</button></div></div>
+      <div class="card"><b>😴 睡眠</b> <span data-testid="health-sleep">${fmtSleep(day.sleepMin)}</span>
+        <div class="seg">${stepBtn('sleep-30', '减少 30 分钟睡眠', day.sleepMin <= 0)}${stepBtn('sleep+30', '增加 30 分钟睡眠', day.sleepMin >= SLEEP_MAX)}</div>
+        <b>❤️ 心率</b> <span data-testid="health-heart">${day.heart ? day.heart + ' 次/分' : '未记录'}</span>
+        <div class="seg" style="align-items:center"><input class="field" style="flex:1" type="number" inputmode="numeric" min="30" max="220" data-health-heart-input value="${esc(heartDraft)}" placeholder="30–220，空=未记录" aria-label="心率（次/分）" ${heartErr ? 'aria-invalid="true" aria-describedby="health-heart-err"' : ''}>
+        <button data-health-act="heart-save" data-testid="health-heart-save">保存心率</button></div>
+        ${heartErr ? '<p id="health-heart-err" role="alert" style="color:#ff453a;margin:4px 0 0">心率须在 30–220 之间，或留空表示未记录</p>' : ''}</div>
+      <div class="card"><b>近 7 天步数</b> <span class="muted" data-testid="health-week">平均 ${stats.avg} 步 · 达标 ${stats.met} 天${stats.max ? ` · 最高 ${stats.max} 步` : ''}</span>
+        <div role="img" aria-label="${esc(chartLabel)}" style="display:flex;align-items:flex-end;gap:8px;height:110px;margin-top:12px">
+        ${win.map((d, i) => { const h = d ? Math.max(3, d.steps / barMax * 84) : 3; const met = d !== null && d.steps >= S.health.goal;
+          return `<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:4px" aria-hidden="true"><span class="muted" style="font-size:11px">${d ? Math.round(d.steps / 100) / 10 + 'k' : '—'}</span>
+          <div style="width:100%;max-width:30px;height:${h}px;border-radius:7px;background:${i === 6 ? '#ff375f' : met ? '#30d158' : 'var(--line)'};${i === 6 ? 'outline:2px solid currentColor;outline-offset:1px' : ''}"></div>
+          <span class="muted" style="font-size:11px">${i === 6 ? '今天' : '周' + wdOf(i)}</span></div>`; }).join('')}
+        </div></div>
+      <div class="card"><b>目标设置</b>
+        <p class="muted" style="margin:8px 0 4px">步数目标 <b data-testid="health-goal">${S.health.goal}</b> 步</p>
+        <div class="seg" style="margin-top:0">${stepBtn('goal-1000', '步数目标减少 1000', S.health.goal <= 1000)}${stepBtn('goal+1000', '步数目标增加 1000', S.health.goal >= 30000)}</div>
+        <p class="muted" style="margin:8px 0 4px">饮水目标 <b data-testid="health-water-goal">${S.health.waterGoal}</b> ml</p>
+        <div class="seg" style="margin-top:0">${stepBtn('wgoal-250', '饮水目标减少 250 毫升', S.health.waterGoal <= 250)}${stepBtn('wgoal+250', '饮水目标增加 250 毫升', S.health.waterGoal >= 10000)}</div></div>
+      <p class="muted" style="padding:0 18px 18px">本地模拟数据，不连接真实健康设备，不构成健康建议。步数/睡眠用反向按钮调整；饮水 +250 可撤销。</p>
+      </div></div>`; }
     default: { const a = appById(id); if (!a) return `<div class="appview">${appHead('应用')}<div class="empty">应用不存在</div></div>`;
       return `<div class="appview" data-testid="app-${id}">${appHead(a.name)}<div class="scroll">
       <div class="card spot" style="text-align:center;padding:30px 18px"><div style="font-size:56px">${a.icon}</div>
@@ -795,7 +840,7 @@ function selectorFor(el: Element | null): string {
   if (!el || el === document.body) return '';
   const d = (el as HTMLElement).dataset || {};
   if (d.testid) return `[data-testid="${d.testid}"]`;
-  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill','timerPreset','swAct','alarmToggle','alarmDel','mailOpen','mailStar','mailTab','mapPlace','mapCat','mapMode','mapFav','mapStart','file','fileFav','fileCat','fileSort','fileDel','fileRestore','filePurge']) {
+  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill','timerPreset','swAct','alarmToggle','alarmDel','mailOpen','mailStar','mailTab','mapPlace','mapCat','mapMode','mapFav','mapStart','file','fileFav','fileCat','fileSort','fileDel','fileRestore','filePurge','healthAct']) {
     if (k in d) { const attr = 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); return d[k] ? `[${attr}="${d[k]}"]` : `[${attr}]`; }
   }
   const label = el.getAttribute('aria-label');
@@ -865,7 +910,7 @@ function syncMusicPos() { // 锚点为真源：pos 由 anchorPos+elapsed 推导�
 function reanchorMusic() { musicAnchorAt = S.music.playing ? Date.now() : 0; }
 function tickOnce() { // 1s interval 与 visibilitychange 回前台共用；过期/播完只触发一次，不补多首/多秒
   const tISO = localISO(new Date());
-  if (tISO !== lastToday) { if (calSel === lastToday) calSel = tISO; lastToday = tISO; render(); return; }
+  if (tISO !== lastToday) { if (calSel === lastToday) calSel = tISO; lastToday = tISO; ensureToday(S.health, tISO); render(); return; } // 跨午夜单点：补今日健康记录（幂等），不播报不抢焦点
   $$('[data-clock]').forEach(e => e.textContent = nowTime());
   $$('[data-world-clock]').forEach(e => { const tz = (e as HTMLElement).dataset.worldClock!; e.textContent = worldTime(tz === 'local' ? '' : tz); }); // 只改文本节点，不整页 render 抢焦点
   checkAlarms();
@@ -1208,9 +1253,9 @@ function closeResetDialog() {
   (resetTriggerSel ? $(resetTriggerSel) : null)?.focus(); // 触发按钮重建后按选择器重查
 }
 function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏，逐项列清单必然漏
-  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls', 'alarms', 'mail', 'maps', 'files'].forEach(k => store.remove('phone18:' + k));
+  ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls', 'alarms', 'mail', 'maps', 'files', 'health'].forEach(k => store.remove('phone18:' + k));
   pendingReplies.forEach(h => clearTimeout(h)); pendingReplies.clear(); // reset 后旧回复不复活
-  S.threads = defaultThreads(); S.mails = defaultMails(); S.maps = { favs: [], recents: [] }; S.files = defaultFiles(); fileCat = 'all'; fileQuery = ''; fileSort = 'recent'; fileOpen = ''; fileDraft = null; lastFileCreateAt = 0; pendingFileFocus = false; navState = null; mapQuery = ''; mapCat = '全部'; mapSel = 'park'; mapMode = 'walk'; mailFolder = 'inbox'; mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; mailQuery = ''; lastMailSendAt = 0; S.calls = []; S.alarms = [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]; sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] }; alarmDraft = { time: '', label: '' }; stopTimer(); msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
+  S.health = defaultHealth(localISO(new Date())); heartDraft = ''; heartErr = false; S.threads = defaultThreads(); S.mails = defaultMails(); S.maps = { favs: [], recents: [] }; S.files = defaultFiles(); fileCat = 'all'; fileQuery = ''; fileSort = 'recent'; fileOpen = ''; fileDraft = null; lastFileCreateAt = 0; pendingFileFocus = false; navState = null; mapQuery = ''; mapCat = '全部'; mapSel = 'park'; mapMode = 'walk'; mailFolder = 'inbox'; mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; mailQuery = ''; lastMailSendAt = 0; S.calls = []; S.alarms = [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]; sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] }; alarmDraft = { time: '', label: '' }; stopTimer(); msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
   Object.assign(settings, { theme: 'light', speed: 1, reduced: systemReduced(), reducedManual: false, sound: true });
   S.notifs = defaultNotifs(); S.notes = defaultNotes();
   S.gallery = { count: 12, favs: [1, 4], shots: 0, deleted: [], meta: {} }; galView = -1; galZoom = 1; galSel.clear(); galSelect = false;
@@ -1693,6 +1738,34 @@ function bindApps(root: HTMLElement) {
         S.files.splice(Math.min(i, S.files.length), 0, f); }); // 按原顺序位置恢复
       render(); } });
   });
+  // health（同日就地改；步数/睡眠反向按钮即时可逆不做 toast；饮水 +250 带撤销按 date 增量减法幂等）
+  $<HTMLInputElement>('[data-health-heart-input]', root)?.addEventListener('input', e => { heartDraft = (e.target as HTMLInputElement).value; });
+  $$('[data-health-act]', root).forEach(b => b.addEventListener('click', () => {
+    const act = b.dataset.healthAct!; const today = localISO(new Date()); const day = ensureToday(S.health, today);
+    const clamp = (v: number, max: number) => Math.min(max, Math.max(0, v));
+    if (act === 'steps+500' || act === 'steps-500') { const before = day.steps; day.steps = clamp(day.steps + (act.endsWith('+500') ? 500 : -500), STEPS_MAX);
+      if (day.steps === before) { toast(day.steps >= STEPS_MAX ? '步数已达上限' : '步数不能小于 0'); return; }
+      announce('health:steps:' + day.steps, `今日步数 ${day.steps} 步`); render(); return; }
+    if (act === 'sleep+30' || act === 'sleep-30') { const before = day.sleepMin; day.sleepMin = clamp(day.sleepMin + (act.endsWith('+30') ? 30 : -30), SLEEP_MAX);
+      if (day.sleepMin === before) { toast(day.sleepMin >= SLEEP_MAX ? '睡眠已达 24 小时上限' : '睡眠不能小于 0'); return; }
+      announce('health:sleep:' + day.sleepMin, `睡眠 ${fmtSleep(day.sleepMin)}`); render(); return; }
+    if (act === 'water-250') { if (day.water <= 0) return; day.water = clamp(day.water - 250, WATER_MAX); render(); return; }
+    if (act === 'water+250') { if (day.water >= WATER_MAX) { toast('饮水已达上限'); return; }
+      day.water = clamp(day.water + 250, WATER_MAX); render();
+      let undone = false; const date = today;
+      toast(`已记录饮水 ${day.water} ml`, { label: '撤销', fn: () => { if (undone) return; undone = true;
+        const d = S.health.days.find(x => x.date === date); if (!d) return; // 按记录 date 撤销，跨午夜不改错天；增量减法不吞后续 +250
+        d.water = clamp(d.water - 250, WATER_MAX); render(); } });
+      return; }
+    if (act === 'heart-save') { const v = heartDraft.trim();
+      if (v !== '' && validHeart(Number(v)) === 0) { heartErr = true; render(); $<HTMLInputElement>('[data-health-heart-input]')?.focus(); return; }
+      heartErr = false; day.heart = v === '' ? 0 : validHeart(Number(v)); heartDraft = ''; render();
+      $('[data-testid="health-heart-save"]')?.focus(); toast(day.heart ? `心率已记录 ${day.heart} 次/分` : '心率已清除（未记录）'); return; }
+    if (act.startsWith('goal') || act.startsWith('wgoal')) {
+      if (act.startsWith('wgoal')) S.health.waterGoal = Math.min(10000, Math.max(250, S.health.waterGoal + (act.endsWith('+250') ? 250 : -250)));
+      else S.health.goal = Math.min(30000, Math.max(1000, S.health.goal + (act.endsWith('+1000') ? 1000 : -1000)));
+      render(); return; }
+  }));
   // generic mock
   let mockCount = 0;
   $('[data-mock-act]', root)?.addEventListener('click', e => {
