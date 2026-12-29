@@ -2019,3 +2019,57 @@ test('round27 shortcuts: ctrl+shift+H home+focus, overlay priority, guide', asyn
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('control-center')).toHaveCount(0);
 });
+
+test('round28 settings search: filter by control label/alias, count, esc layers, leave clears', async ({ page }) => {
+  await unlock(page);
+  await openApp(page, 'settings');
+  const input = page.getByTestId('settings-search');
+  await expect(page.locator('[data-set-card]:not([hidden])')).toHaveCount(6);
+  await input.fill('亮度'); // 控件 label 命中连接卡
+  await expect(page.locator('[data-set-card]:not([hidden])')).toHaveCount(1);
+  await expect(page.locator('#set-bright')).toBeVisible();
+  await expect(page.locator('[data-settings-count]')).toContainText('找到 1 个设置卡片');
+  await expect(input).toBeFocused();
+  await input.fill('WALLPAPER'); // 英文别名+大小写不敏感
+  await expect(page.locator('[data-set-card]:not([hidden])')).toHaveCount(1);
+  await expect(page.getByTestId('wallpaper-aurora')).toBeVisible();
+  await input.fill('备份 导出'); // 多词 AND
+  await expect(page.locator('[data-set-card]:not([hidden])')).toHaveCount(1);
+  await expect(page.getByTestId('backup-export')).toBeVisible();
+  // render 重放：点主题触发整页 render 后过滤保持（先搜主题卡内控件）
+  await input.fill('壁纸');
+  await page.getByTestId('theme-dark').click();
+  await expect(page.locator('[data-set-card]:not([hidden])')).toHaveCount(1);
+  await expect(input).toHaveValue('壁纸');
+  await input.focus();
+  await page.keyboard.press('Control+k'); // 输入框聚焦不触发全局搜索
+  await expect(page.getByTestId('search-sheet')).toHaveCount(0);
+  await page.keyboard.press('Escape'); // 有词清词，焦点留输入框
+  await expect(input).toHaveValue('');
+  await expect(page.locator('[data-set-card]:not([hidden])')).toHaveCount(6);
+  await expect(input).toBeFocused();
+  await page.keyboard.press('Escape'); // 空词失焦，不退出设置页
+  await expect(input).not.toBeFocused();
+  await expect(page.getByTestId('app-settings')).toBeVisible();
+  // 离开设置页清查询
+  await input.fill('音量');
+  await input.blur(); // 输入框聚焦时快捷键守卫，失焦后回主屏
+  await page.keyboard.press('Control+Shift+H');
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  await openApp(page, 'settings');
+  await expect(page.getByTestId('settings-search')).toHaveValue('');
+  await expect(page.locator('[data-set-card]:not([hidden])')).toHaveCount(6);
+});
+
+test('round28 settings search: empty state + clear button restores focus', async ({ page }) => {
+  await unlock(page);
+  await openApp(page, 'settings');
+  const input = page.getByTestId('settings-search');
+  await input.fill('不存在的设置xyz');
+  await expect(page.locator('[data-set-card]:not([hidden])')).toHaveCount(0);
+  await expect(page.locator('[data-settings-empty]')).toBeVisible();
+  await expect(page.locator('[data-settings-count]')).toContainText('无匹配设置');
+  await page.getByTestId('settings-clear').click();
+  await expect(page.locator('[data-set-card]:not([hidden])')).toHaveCount(6);
+  await expect(input).toBeFocused();
+});

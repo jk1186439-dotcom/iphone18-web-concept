@@ -19,7 +19,7 @@ import { normalizeWallet, defaultWallet, expiryStatus, sortedCards, fmtMoney, mo
 import { CATALOG, STORE_CATS, catalogById, normalizeStore, defaultStore, isInstalled, hasUpdate, updatesList, visibleApps, type StoreState, type StoreTab, type StoreCat, type StoreApp } from './lib/store';
 import { FILE_KINDS, FILE_QUOTA, KIND_META, fmtSize, utf8Bytes, validFileName, uniqueName, visibleFiles, storageUsed, trashUsed, type FileItem, type FileCat, type FileSort } from './lib/files';
 import { buildBackup, serializeBackup, parseBackup, backupUsage, backupFileName, fmtBytes, MAX_IMPORT_BYTES } from './lib/backup';
-import { searchEntries, type SearchEntry, type SearchHit } from './lib/search';
+import { searchEntries, termsOf, type SearchEntry, type SearchHit } from './lib/search';
 import { pickNextEvent, eventWhen } from './lib/widgets';
 import { groupNotifs, notifAppId } from './lib/notifs';
 import { shortcutAction, isMacPlatform, shortcutLabels } from './lib/shortcuts';
@@ -38,6 +38,10 @@ const IS_MAC = isMacPlatform((navigator as any).userAgentData?.platform || navig
 const KBD = shortcutLabels(IS_MAC);
 const systemReduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const settings: Settings = normalizeSettings(loadJSON<unknown>(store, 'phone18:settings', null), systemReduced());
+let settingsQuery = ''; // 设置页内卡片过滤（内存真源，render 重放 hidden；离开设置页清空，不持久化）
+const setCardMatch = (keywords: string) => { const t = termsOf(settingsQuery); return !t.length || t.every(x => keywords.toLowerCase().includes(x)); };
+const setCardAttr = (keywords: string) => `data-set-card="${keywords}"${setCardMatch(keywords) ? '' : ' hidden'}`;
+const setMatchCount = () => ['外观 主题 动效 壁纸 theme wallpaper','减少动态效果 音效 灵动岛 reduced sound island','连接 wifi 蓝牙 飞行 专注 手电筒 亮度 音量 bluetooth flight focus torch brightness volume','存储 备份 导出 导入 清空 storage backup export import reset','键盘 快捷键 keyboard shortcuts','关于 版本 离线 安装 about offline'].filter(setCardMatch).length;
 const defaultNotifs = (): Notif[] => [
   { id: 'n1', app: '信息', icon: '💬', hue: 130, title: '小林', body: '概念机的新交互看了吗？灵动岛展开好丝滑', time: '刚刚' },
   { id: 'n2', app: '日历', icon: '📅', hue: 0, title: '设计评审', body: '今天 15:00 · 带上最新原型', time: '12 分钟前' },
@@ -787,30 +791,33 @@ function appHTML(id: string): string {
         : '<div class="empty" data-testid="gal-empty">🖼️<br>相册是空的，去相机拍一张吧</div>'}</div></div>`;
     }
     case 'settings': return `<div class="appview" data-testid="app-settings">${appHead('设置')}<div class="scroll">
-      <div class="card spot"><b>外观主题</b><div class="seg">${(['light', 'dark', 'glass', 'oled'] as Theme[]).map(t => `<button data-theme="${t}" aria-pressed="${settings.theme === t}" data-testid="theme-${t}">${{ light: '浅色', dark: '深色', glass: '液态玻璃', oled: 'OLED' }[t]}</button>`).join('')}</div>
+      <div style="padding:2px 16px 6px"><input class="field" type="search" data-settings-search data-testid="settings-search" value="${esc(settingsQuery)}" placeholder="搜索设置项…" aria-label="搜索设置项">
+      <p class="muted" aria-live="polite" data-settings-count>${settingsQuery.trim() ? (setMatchCount() ? `找到 ${setMatchCount()} 个设置卡片` : '无匹配设置') : ''}</p>
+      <div class="empty" data-settings-empty ${setMatchCount() ? 'hidden' : ''}>🔍<br>无匹配设置<br><button class="primary" data-settings-clear data-testid="settings-clear">清除搜索</button></div></div>
+      <div class="card spot" ${setCardAttr('外观 主题 动效 壁纸 theme wallpaper')}><b>外观主题</b><div class="seg">${(['light', 'dark', 'glass', 'oled'] as Theme[]).map(t => `<button data-theme="${t}" aria-pressed="${settings.theme === t}" data-testid="theme-${t}">${{ light: '浅色', dark: '深色', glass: '液态玻璃', oled: 'OLED' }[t]}</button>`).join('')}</div>
       <b>动效速度</b><div class="seg">${[0.5, 1, 1.5].map(v => `<button data-speed="${v}" aria-pressed="${settings.speed === v}">${v}x</button>`).join('')}</div>
       <b>壁纸</b><div class="wp-grid" role="group" aria-label="壁纸">${WALLPAPERS.map(w => { const sel = settings.wallpaper === w.id; return `<button class="wp-opt" data-wallpaper="${w.id}" data-testid="wallpaper-${w.id}" aria-pressed="${sel}" aria-label="壁纸：${w.name}${sel ? '，已选中' : ''}"><span class="wp-thumb wp-${w.id}" aria-hidden="true"><i class="wp-check" data-wp-check ${sel ? '' : 'hidden'}>✓</i></span><span>${w.name}</span></button>`; }).join('')}</div>
       <p class="muted">锁屏与主屏共用，预览为原色，实际背景带可读性遮罩；随设置一并备份。</p></div>
-      <div class="card">
+      <div class="card" ${setCardAttr('减少动态效果 音效 灵动岛 reduced sound island')}>
       <div class="rowline"><span>减少动态效果</span><button class="switch" role="switch" aria-checked="${settings.reduced}" data-set-toggle="reduced" aria-label="减少动态效果"></button></div>
       <div class="rowline"><span>音效</span><button class="switch" role="switch" aria-checked="${settings.sound}" data-set-toggle="sound" aria-label="音效"></button></div>
       <div class="rowline"><span>灵动岛活动</span><button data-open-island>选择 ›</button></div></div>
-      <div class="card" role="group" aria-label="连接与状态"><b>连接与状态</b>
+      <div class="card" role="group" aria-label="连接与状态" ${setCardAttr('连接 wifi 蓝牙 飞行 专注 手电筒 亮度 音量 bluetooth flight focus torch brightness volume')}><b>连接与状态</b>
       ${([['wifi', 'Wi-Fi'], ['bt', '蓝牙'], ['flight', '飞行模式'], ['focus', '专注模式'], ['torch', '手电筒']] as const).map(([k, label]) => `<div class="rowline"><span>${label}</span><button class="switch" role="switch" aria-checked="${S.cc[k]}" data-cc="${k}" data-testid="set-cc-${k}" aria-label="${label}"></button></div>`).join('')}
       <label class="rowline" for="set-bright">☀️ 亮度 <b data-bright-val>${S.cc.bright}%</b></label>
       <input type="range" id="set-bright" min="5" max="100" value="${S.cc.bright}" data-bright aria-label="亮度" aria-valuetext="${S.cc.bright}%">
       <label class="rowline" for="set-vol">🔊 音量 <b data-vol-val>${S.cc.vol}%</b></label>
       <input type="range" id="set-vol" min="0" max="100" value="${S.cc.vol}" data-vol aria-label="音量" aria-valuetext="${S.cc.vol}%">
       <p class="muted">与控制中心共用同一状态，任一处修改另一处同步（模拟）。</p></div>
-      <div class="card"><b>存储</b><p class="muted">所有数据仅保存在本机浏览器（phone18: 命名空间）${store.persistent ? '' : '；当前 localStorage 不可用，本次状态不会保留'}。</p>
+      <div class="card" ${setCardAttr('存储 备份 导出 导入 清空 storage backup export import reset')}><b>存储</b><p class="muted">所有数据仅保存在本机浏览器（phone18: 命名空间）${store.persistent ? '' : '；当前 localStorage 不可用，本次状态不会保留'}。</p>
       ${(() => { const u = backupUsage(k => store.get(k)); return `<p class="muted" data-testid="storage-usage">当前用量：${u.blocks} 个数据块 · 约 ${fmtBytes(u.bytes)}（不含页面路由，非浏览器配额）</p>`; })()}
       <div class="seg" style="padding:0"><button data-backup-export data-testid="backup-export">导出备份</button>
       <button data-backup-import data-testid="backup-import">导入备份</button></div>
       <input type="file" accept=".json,application/json" data-backup-file data-testid="backup-file" class="sr" aria-label="选择备份文件" tabindex="-1">
       <p class="muted">备份文件含本机全部模拟数据（备忘录、信息、邮件、健康、钱包尾号等），请妥善保管；导入会覆盖备份中包含的数据块。</p>
       <button class="primary" data-reset data-testid="reset-data">清空本地数据</button></div>
-      <div class="card" data-testid="kbd-guide"><b>键盘快捷键</b><p class="muted">${KBD.search} 打开全局搜索 · ${KBD.home} 回主屏 · Esc 关闭浮层/返回上一级。锁屏、弹窗/浮层打开或在输入框打字时不触发；主屏左右方向键切页。</p></div>
-      <div class="card"><b>关于</b><p class="muted">Phone 18 Concept 是非官方概念设计，不代表任何真实产品、规格或发布信息，与任何厂商无关联。图标与图片均为自制 / 代码生成。可添加到主屏幕作为应用打开，离线也能打开（数据仍只存本机浏览器）。</p></div>
+      <div class="card" data-testid="kbd-guide" ${setCardAttr('键盘 快捷键 keyboard shortcuts')}><b>键盘快捷键</b><p class="muted">${KBD.search} 打开全局搜索 · ${KBD.home} 回主屏 · Esc 关闭浮层/返回上一级。锁屏、弹窗/浮层打开或在输入框打字时不触发；主屏左右方向键切页。</p></div>
+      <div class="card" ${setCardAttr('关于 版本 离线 安装 about offline')}><b>关于</b><p class="muted">Phone 18 Concept 是非官方概念设计，不代表任何真实产品、规格或发布信息，与任何厂商无关联。图标与图片均为自制 / 代码生成。可添加到主屏幕作为应用打开，离线也能打开（数据仍只存本机浏览器）。</p></div>
       </div></div>`;
     case 'music': { const t = TRACKS[S.music.track]!; return `<div class="appview ${S.music.playing ? 'playing' : ''}" data-testid="app-music">${appHead('音乐')}<div class="scroll">
       <div class="disc-big"><i>🎵</i></div><div style="text-align:center"><b style="font-size:21px">${esc(t.title)}</b>
@@ -1178,6 +1185,7 @@ function selectorFor(el: Element | null): string {
 }
 function render() {
   if (S.jiggle && (S.screen !== 'home' || S.overlay)) S.jiggle = false;
+  if (settingsQuery && !(S.screen === 'app' && S.app === 'settings')) settingsQuery = ''; // 离开设置页清查询（浮层覆盖时 app 仍为 settings，保留）
   if (noteEdit && !(S.screen === 'app' && S.app === 'notes')) { noteEdit = ''; noteDraft = { title: '', body: '' }; } // 离开备忘录（锁屏/主屏/切 App）草稿不残留
   if (camRec.on && !(S.screen === 'app' && S.app === 'camera' && !S.overlay)) pendingToast = stopCamRec();
   if (msgThread && !S.threads.some(t => t.id === msgThread)) { msgThread = ''; msgDraft = ''; }
@@ -1431,6 +1439,15 @@ function bind() {
       x.setAttribute('aria-label', `壁纸：${WALLPAPERS.find(w => w.id === x.dataset.wallpaper)!.name}${sel ? '，已选中' : ''}`);
       const chk = x.querySelector('[data-wp-check]') as HTMLElement | null; if (chk) chk.hidden = !sel; });
     toast(`壁纸已切换为 ${wallpaperName()}`); }));
+  { const si = $<HTMLInputElement>('[data-settings-search]', root);
+    if (si) { let countTimer = 0; let lastCount = '';
+      const applyFilter = () => { let n = 0; $$('[data-set-card]', root).forEach(c => { const hit = setCardMatch(c.dataset.setCard || ''); c.hidden = !hit; if (hit) n++; });
+        const empty = $('[data-settings-empty]', root); if (empty) empty.hidden = n > 0;
+        const text = settingsQuery.trim() ? (n ? `找到 ${n} 个设置卡片` : '无匹配设置') : '';
+        clearTimeout(countTimer); countTimer = window.setTimeout(() => { if (text !== lastCount) { lastCount = text; const el = $('[data-settings-count]', root); if (el) el.textContent = text; } }, 300); };
+      si.addEventListener('input', () => { settingsQuery = si.value; applyFilter(); }); // 输入只改 hidden 不 render，焦点不丢
+      $('[data-settings-clear]', root)?.addEventListener('click', () => { settingsQuery = ''; si.value = ''; applyFilter(); si.focus(); });
+    } }
   $$('[data-set-toggle]', root).forEach(b => b.addEventListener('click', () => {
     const k = b.dataset.setToggle as 'reduced' | 'sound'; settings[k] = !settings[k]; if (k === 'reduced') settings.reducedManual = true; render();
     toast(k === 'reduced' ? (settings.reduced ? '已减少动态效果' : '动态效果已开启') : (settings.sound ? '音效已开启' : '音效已关闭'));
@@ -2511,6 +2528,10 @@ export function init() {
         else { go('home'); $('[data-search]')?.focus(); } // 焦点落搜索 pill，不落 body
         return; } }
     if (S.overlay) { if (e.key === 'Escape') setOverlay(''); return; }
+    if (e.key === 'Escape' && S.screen === 'app' && S.app === 'settings') { // 设置搜索：有词清词留焦点，空词失焦（浮层优先已在上方）
+      const aeS = document.activeElement as HTMLElement | null;
+      if (aeS?.dataset && 'settingsSearch' in aeS.dataset) { if (settingsQuery) { settingsQuery = ''; render(); $<HTMLInputElement>('[data-settings-search]')?.focus(); } else aeS.blur(); }
+      return; }
     if (e.key === 'Escape' && S.screen === 'app' && S.app === 'messages' && msgThread) { // 输入框聚焦也回列表，草稿保留
       const backId = msgThread; msgThread = ''; render(); $(`[data-msg-thread="${backId}"]`)?.focus(); return; }
     if (e.key === 'Escape' && S.screen === 'app' && S.app === 'mail' && (mailOpen || mailCompose)) { // 写信 Esc 丢弃草稿（与离开一致），详情 Esc 回列表
