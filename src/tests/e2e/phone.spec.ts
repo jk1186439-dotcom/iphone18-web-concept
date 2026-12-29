@@ -1782,3 +1782,64 @@ test.describe('round22 SW', () => {
     }
   });
 });
+
+test('round23 global search: grouped content hits, deep links mark read/clear unread, keyboard+Esc layers', async ({ page }) => {
+  await unlock(page);
+  await page.locator('[data-search]').click();
+  const input = page.locator('[data-search-input]');
+  await input.fill('南湖');
+  // 分组：备忘录/邮件/信息/文件均命中默认种子，回收站文件（旧草稿）不搜
+  await expect(page.locator('[data-search-results]')).toContainText('备忘录');
+  await expect(page.getByTestId('search-hit-note-note2')).toBeVisible();
+  await expect(page.getByTestId('search-hit-mail-mail2')).toBeVisible();
+  await expect(page.locator('[data-search-count]')).toContainText('个结果');
+  // ↑↓ 高亮 + aria-selected，Esc 先清词不关浮层
+  await input.press('ArrowDown');
+  await expect(page.locator('[data-search-hit][aria-selected="true"]')).toHaveCount(1);
+  await input.press('Escape');
+  await expect(input).toHaveValue('');
+  await expect(page.getByTestId('search-sheet')).toBeVisible();
+  await input.press('Escape');
+  await expect(page.getByTestId('search-sheet')).toBeHidden();
+  // 邮件深链：进详情标已读（角标 2→1）
+  await expect(page.getByTestId('dock-mail')).toHaveAttribute('aria-label', /2 封未读/);
+  await page.locator('[data-search]').click();
+  await page.locator('[data-search-input]').fill('评审纪要');
+  await page.getByTestId('search-hit-mail-mail1').click();
+  await expect(page.locator('[data-mail-back]')).toBeFocused();
+  await page.getByTestId('homebar').click();
+  await expect(page.getByTestId('dock-mail')).toHaveAttribute('aria-label', /1 封未读/);
+  // 信息深链清未读
+  await page.locator('[data-search]').click();
+  await page.locator('[data-search-input]').fill('滑动切换活动');
+  await page.getByTestId('search-hit-thread-t-xiaolin').click();
+  await expect(page.getByRole('log')).toContainText('滑动切换活动');
+  await page.getByTestId('homebar').click();
+  await expect(page.getByTestId('dock-messages')).not.toHaveAttribute('aria-label', /未读/);
+});
+
+test('round23 global search: note/file/calendar/wallet deep links, multi-term AND, trash excluded', async ({ page }) => {
+  await unlock(page);
+  const search = async (q: string) => {
+    if (!(await page.getByTestId('home-screen').isVisible().catch(() => false))) await page.getByTestId('homebar').click();
+    await page.locator('[data-search]').click();
+    await page.locator('[data-search-input]').fill(q);
+  };
+  await search('旧草稿'); // 回收站文件不进结果
+  await expect(page.locator('[data-search-results]')).toContainText('没有找到');
+  await page.locator('[data-search-clear]').click();
+  await page.locator('[data-search-input]').fill('概念机 灵感'); // 多词 AND 跨标题/正文
+  await page.getByTestId('search-hit-note-note1').click();
+  await expect(page.getByTestId('note-editor')).toBeVisible();
+  await expect(page.locator('[data-note-title]')).toHaveValue('概念机灵感');
+  await search('设计评审.pdf');
+  await page.getByTestId('search-hit-file-f-pdf').click();
+  await expect(page.locator('[data-file-back]')).toBeFocused();
+  await search('设计评审 15:00');
+  await page.locator('[data-testid^="search-hit-event-"]').first().click();
+  await expect(page.getByTestId('app-calendar')).toContainText('设计评审 15:00');
+  await search('4821'); // 钱包种子卡尾号可搜、只显尾号
+  await expect(page.locator('[data-testid^="search-hit-card-"]').first()).toContainText('尾号 4821');
+  await page.locator('[data-testid^="search-hit-card-"]').first().click();
+  await expect(page.locator('[data-wallet-back]')).toBeFocused();
+});

@@ -338,3 +338,29 @@ describe('round21 backup', () => {
     expect(parseBackup('x'.repeat(MAX_IMPORT_BYTES + 1)).ok).toBe(false);
   });
 });
+
+import { searchEntries, matchScore, snippetOf, termsOf, type SearchEntry } from '../../lib/search';
+describe('global search (round23)', () => {
+  const e = (p: Partial<SearchEntry>): SearchEntry => ({ source: '备忘录', kind: 'note', id: 'x', title: '', body: '', sub: '', icon: '', at: 0, order: 0, ...p });
+  it('multi-term AND across title+body, title score first, recent tiebreak, caps keep real total', () => {
+    expect(termsOf('  南湖  拍照 ')).toEqual(['南湖', '拍照']);
+    expect(matchScore(['a', 'b'], 'A title', 'has B')).toBe(0.5);
+    expect(matchScore(['a', 'b'], 'A title', 'nope')).toBe(-1);
+    const list = [
+      e({ id: 'body-old', title: 'x', body: '南湖拍照', at: 1 }),
+      e({ id: 'title', title: '南湖拍照', body: '', at: 0 }),
+      e({ id: 'body-new', title: 'y', body: '南湖拍照', at: 9 }),
+      ...Array.from({ length: 8 }, (_, i) => e({ source: '邮件', kind: 'mail', id: 'm' + i, title: '南湖拍照' + i, at: i })),
+    ];
+    const r = searchEntries(list, '南湖 拍照', 5, 7);
+    expect(r.total).toBe(11); expect(r.shown).toBe(7);
+    expect(r.groups[0]!.hits.map(h => h.id)).toEqual(['title', 'body-new', 'body-old']);
+    expect(r.groups[1]!.total).toBe(8); expect(r.groups[1]!.hits).toHaveLength(4); // 总上限截断、组总数真实
+    expect(searchEntries(list, '   ').total).toBe(0);
+  });
+  it('snippet only for body hit, around first term', () => {
+    expect(snippetOf(['南湖'], '南湖清单', '正文也有南湖')).toBe('');
+    const s = snippetOf(['南湖'], '清单', 'a'.repeat(40) + '去南湖拍照' + 'b'.repeat(40));
+    expect(s).toContain('去南湖拍照'); expect(s.startsWith('…')).toBe(true); expect(s.length).toBeLessThan(50);
+  });
+});

@@ -19,6 +19,7 @@ import { normalizeWallet, defaultWallet, expiryStatus, sortedCards, fmtMoney, mo
 import { CATALOG, STORE_CATS, catalogById, normalizeStore, defaultStore, isInstalled, hasUpdate, updatesList, visibleApps, type StoreState, type StoreTab, type StoreCat, type StoreApp } from './lib/store';
 import { FILE_KINDS, FILE_QUOTA, KIND_META, fmtSize, utf8Bytes, validFileName, uniqueName, visibleFiles, storageUsed, trashUsed, type FileItem, type FileCat, type FileSort } from './lib/files';
 import { buildBackup, serializeBackup, parseBackup, backupUsage, backupFileName, fmtBytes, MAX_IMPORT_BYTES } from './lib/backup';
+import { searchEntries, type SearchEntry, type SearchHit } from './lib/search';
 
 interface Note { id: string; title: string; body: string; updated: string; updatedAt: number }
 interface CalEvent { id: string; date: string; title: string }
@@ -338,6 +339,48 @@ function appHead(title: string, extra = '') {
 }
 function searchRow(a: { id: string; name: string; icon: string }) { const bd = badgeFor(a.id);
   return `<button class="listrow" data-app="${a.id}" aria-label="打开${a.name}${bd.n ? `，${bd.n} ${bd.unit}` : ''}">${a.icon} ${a.name}${bd.n ? `<span class="rowbadge">${badgeText(bd.n)}</span>` : ''}</button>`; }
+// 全局内容搜索：只搜可打开且无重副作用的条目（砍商店/地图/天气/音乐切曲/回收站，DeepSeek 第23轮审查）；
+// 文件正文仅查询≥2字才扫（防每键扫大正文），钱包只匹配尾号、结果只显尾号
+function searchEntriesAll(query: string): SearchEntry[] {
+  const out: SearchEntry[] = [];
+  APPS.forEach((a, i) => { const bd = badgeFor(a.id);
+    out.push({ source: '应用', kind: 'app', id: a.id, title: a.name, body: a.id, sub: bd.n ? `${bd.n} ${bd.unit}` : '应用', icon: a.icon, at: 0, order: i }); });
+  S.notes.forEach((n, i) => out.push({ source: '备忘录', kind: 'note', id: n.id, title: n.title || '无标题', body: n.body, sub: noteWhen(n), icon: '📝', at: n.updatedAt, order: i }));
+  S.mails.forEach((m, i) => out.push({ source: '邮件', kind: 'mail', id: m.id, title: m.subject || '（无主题）', body: `${m.from} ${m.body}`,
+    sub: `${m.from}${m.folder === 'outbox' ? ' · 已排队' : m.folder === 'archived' ? ' · 已归档' : m.folder === 'sent' ? ' · 已发送' : ''}${m.read ? '' : ' · 未读'}`, icon: '✉️', at: m.at, order: i }));
+  S.threads.forEach((t, i) => { const last = t.msgs[t.msgs.length - 1];
+    out.push({ source: '信息', kind: 'thread', id: t.id, title: t.name, body: t.msgs.map(x => x.text).join(' '),
+      sub: t.unread ? `${t.unread} 条未读` : '会话', icon: '💬', at: last?.at ?? 0, order: i }); });
+  const scanBody = query.trim().length >= 2;
+  S.files.filter(f => !f.trashed).forEach((f, i) => out.push({ source: '文件', kind: 'file', id: f.id, title: f.name,
+    body: scanBody ? f.content : '', sub: `${KIND_META[f.kind].label} · ${fmtSize(f.size)}`, icon: KIND_META[f.kind].icon, at: f.updatedAt, order: i }));
+  S.events.forEach((e, i) => out.push({ source: '日历', kind: 'event', id: e.id, title: e.title, body: e.date, sub: e.date, icon: '📅', at: 0, order: i }));
+  S.wallet.cards.forEach((c, i) => out.push({ source: '钱包', kind: 'card', id: c.id, title: c.title, body: `尾号 ${c.code}`,
+    sub: `${WALLET_KIND[c.kind].label} · 尾号 ${c.code}`, icon: WALLET_KIND[c.kind].icon, at: 0, order: i }));
+  return out;
+}
+function openSearchHit(hit: SearchHit) { // 深链单点：重查条目存在→设目标 App 内部状态→openApp（关浮层+守卫）→成功后标已读/清未读→焦点落目标
+  const gone = () => { toast('内容已不存在'); };
+  switch (hit.kind) {
+    case 'app': openApp(hit.id); return;
+    case 'note': { const n = S.notes.find(x => x.id === hit.id); if (!n) return gone();
+      noteQuery = ''; noteEdit = n.id; noteDraft = { title: n.title, body: n.body }; pendingNoteFocus = true; openApp('notes'); return; }
+    case 'mail': { const m = S.mails.find(x => x.id === hit.id); if (!m) return gone();
+      mailQuery = ''; mailCompose = false; mailFolder = m.folder === 'outbox' ? 'sent' : m.folder; mailOpen = m.id;
+      openApp('mail'); m.read = true; render(); $('[data-mail-back]')?.focus(); return; }
+    case 'thread': { const t = S.threads.find(x => x.id === hit.id); if (!t) return gone();
+      msgThread = t.id; msgDraft = ''; msgNearBottom = true; pendingMsgFocus = true;
+      openApp('messages'); t.unread = 0; render(); return; }
+    case 'file': { const f = S.files.find(x => x.id === hit.id && !x.trashed); if (!f) return gone();
+      fileQuery = ''; fileCat = 'all'; fileOpen = f.id; fileDraft = { name: f.name, content: f.content };
+      openApp('files'); $('[data-file-back]')?.focus(); return; }
+    case 'event': { const e = S.events.find(x => x.id === hit.id); if (!e) return gone();
+      calSel = e.date; calMonth = new Date(Number(e.date.slice(0, 4)), Number(e.date.slice(5, 7)) - 1, 1);
+      openApp('calendar'); $(`[data-cal-day="${e.date}"]`)?.focus(); return; }
+    case 'card': { const c = S.wallet.cards.find(x => x.id === hit.id); if (!c) return gone();
+      walletForm = false; walletOpen = c.id; openApp('wallet'); $('[data-wallet-back]')?.focus(); return; }
+  }
+}
 function overlayHTML() {
   if (S.overlay === 'control') {
     const t = (k: string, icon: string, label: string) => { const on = Boolean((S.cc as unknown as Record<string, unknown>)[k]);
@@ -364,8 +407,8 @@ function overlayHTML() {
       <p class="muted">上滑关闭 · 点击恢复</p><button class="primary" data-resume="${id}">恢复 ${a.name}</button>
       <button data-close-task="${id}" aria-label="关闭${a.name}">关闭 ✕</button></div>`; }).join('') || '<div class="empty" style="color:#fff">没有最近应用<br><button class="primary" data-switcher-home style="margin-top:14px">回主屏</button></div>'}</div></div>`;
   if (S.overlay === 'search') return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-modal="true" aria-label="搜索" data-testid="search-sheet">
-    <input class="field" data-search-input placeholder="搜索应用…" aria-label="搜索应用">
-    <p class="muted" data-search-count aria-live="polite" style="margin:10px 2px 0">全部应用，共 ${APPS.length} 个</p>
+    <input class="field" data-search-input placeholder="搜索应用与内容…" aria-label="全局搜索" aria-describedby="search-count">
+    <p class="muted" id="search-count" data-search-count aria-live="polite" style="margin:10px 2px 0">全部应用，共 ${APPS.length} 个 · 输入可搜备忘录/邮件/信息/文件/日历/钱包</p>
     <div data-search-results style="margin-top:6px">${APPS.map(a => searchRow(a)).join('')}</div></div>`;
   return '';
 }
@@ -1486,21 +1529,56 @@ function bind() {
   $('[data-search]', root)?.addEventListener('click', () => { S.jiggle = false; setOverlay('search'); later(60, () => $<HTMLInputElement>('[data-search-input]')?.focus()); }); // 编辑态点搜索先退出编辑再开搜索，与点图标一致
   const searchInput = $<HTMLInputElement>('[data-search-input]', root);
   if (searchInput) {
+    let hits: SearchHit[] = []; let activeIdx = -1; // ↑↓ 高亮（aria-selected 非纯颜色），Enter 开高亮、无高亮开首个
+    const paintActive = () => $$('[data-search-hit]').forEach((b, i) => {
+      b.classList.toggle('active', i === activeIdx);
+      b.setAttribute('aria-selected', String(i === activeIdx));
+      if (i === activeIdx) b.scrollIntoView({ block: 'nearest' });
+    });
     const runSearch = () => {
       const q = searchInput.value.trim();
-      const res = APPS.filter(a => !q || a.name.includes(q) || a.id.includes(q.toLowerCase()));
-      $('[data-search-results]')!.innerHTML = res.length ? res.map(a => searchRow(a)).join('')
-        : `<div class="empty">没有找到「${esc(q)}」<br><button class="primary" data-search-clear style="margin-top:12px">清除搜索</button></div>`;
-      $$('[data-search-results] [data-app]').forEach(b => b.addEventListener('click', () => openApp(b.dataset.app!)));
-      $('[data-search-clear]')?.addEventListener('click', () => { searchInput.value = ''; runSearch(); searchInput.focus(); });
-      clearTimeout(searchCountTimer); // 计数防抖播报：连打不刷屏，只在停顿后更新 aria-live
-      searchCountTimer = window.setTimeout(() => { const c = $('[data-search-count]'); const text = q ? `找到 ${res.length} 个应用` : `全部应用，共 ${APPS.length} 个`; if (c && c.textContent !== text) c.textContent = text; }, 250);
-      return res;
+      activeIdx = -1;
+      const box = $('[data-search-results]')!;
+      if (!q) { // 空查询保持既有行为：列全部应用
+        hits = [];
+        box.innerHTML = APPS.map(a => searchRow(a)).join('');
+        $$('[data-search-results] [data-app]').forEach(b => b.addEventListener('click', () => openApp(b.dataset.app!)));
+      } else {
+        const res = searchEntries(searchEntriesAll(q), q);
+        hits = res.groups.flatMap(g => g.hits);
+        box.innerHTML = res.total ? res.groups.map(g => `<div role="group" aria-labelledby="sg-${esc(g.source)}">
+          <h3 class="search-group" id="sg-${esc(g.source)}">${esc(g.source)} <span class="muted">${g.total}</span></h3>
+          ${g.hits.map(h => { const i = hits.indexOf(h);
+            return `<button class="listrow search-hit" data-search-hit="${i}" data-testid="search-hit-${h.kind}-${esc(h.id)}" role="option" aria-selected="false"
+              aria-label="${esc(h.source)}，${esc(h.title)}，${esc(h.snippet || h.sub)}"><span aria-hidden="true" style="font-size:20px">${h.icon}</span>
+              <span style="flex:1;min-width:0"><b>${esc(h.title)}</b><span class="thread-preview">${esc(h.snippet || h.sub)}</span></span></button>`; }).join('')}</div>`).join('')
+          : `<div class="empty">没有找到「${esc(q)}」<br><button class="primary" data-search-clear style="margin-top:12px">清除搜索</button></div>`;
+        $$('[data-search-hit]').forEach(b => b.addEventListener('click', () => { const h = hits[Number(b.dataset.searchHit)]; if (h) openSearchHit(h); }));
+        $('[data-search-clear]')?.addEventListener('click', () => { searchInput.value = ''; runSearch(); searchInput.focus(); });
+        clearTimeout(searchCountTimer); // 计数防抖播报：连打不刷屏、数不变不播，真实总数非截断数
+        searchCountTimer = window.setTimeout(() => { const c = $('[data-search-count]');
+          const text = `找到 ${res.total} 个结果${res.shown < res.total ? `（显示前 ${res.shown}）` : ''}`;
+          if (c && c.textContent !== text) c.textContent = text; }, 250);
+        return hits;
+      }
+      clearTimeout(searchCountTimer);
+      searchCountTimer = window.setTimeout(() => { const c = $('[data-search-count]');
+        const text = `全部应用，共 ${APPS.length} 个 · 输入可搜备忘录/邮件/信息/文件/日历/钱包`;
+        if (c && c.textContent !== text) c.textContent = text; }, 250);
+      return hits;
     };
     searchInput.addEventListener('input', runSearch);
-    searchInput.addEventListener('keydown', e => { // 回车打开首个结果；输入法组字中（isComposing/229）回车是确认拼音，不得触发
-      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
-      e.preventDefault(); const res = runSearch(); if (res[0]) openApp(res[0].id);
+    searchInput.addEventListener('keydown', e => { // IME 组字中 Enter/↑↓ 是选词，不得触发
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Enter') { e.preventDefault(); const list = hits.length ? hits : runSearch();
+        const h = list[activeIdx >= 0 ? activeIdx : 0]; if (h) openSearchHit(h);
+        else if (!searchInput.value.trim()) { const a = APPS[0]; if (a) openApp(a.id); } return; }
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && hits.length) {
+        e.preventDefault();
+        activeIdx = e.key === 'ArrowDown' ? Math.min(hits.length - 1, activeIdx + 1) : Math.max(-1, activeIdx - 1);
+        paintActive(); return; }
+      if (e.key === 'Escape' && searchInput.value) { // 分层：有词先清词，再 Esc 关浮层（全局分发）
+        e.preventDefault(); e.stopPropagation(); searchInput.value = ''; runSearch(); }
     });
   }
   bindApps(root);
