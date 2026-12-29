@@ -2,7 +2,8 @@ import { APPS, appById } from './shell/registry';
 import { createStorage, loadJSON, saveJSON } from './lib/storage';
 import { parseRoute, routeHash } from './lib/router';
 import { calc, fmt } from './lib/calc';
-import { blip } from './lib/audio';
+import { blip, setBlipVolume } from './lib/audio';
+import { normalizeSettings, normalizeCC, normalizeGallery, normalizeNotifs, defaultCC, defaultGallery, GALLERY_MAX, type Theme, type Settings, type Notif } from './lib/state';
 import { watchFps, swipeDir } from './lib/perf';
 import { grad } from './lib/image';
 import { uid } from './lib/hash';
@@ -18,9 +19,6 @@ import { normalizeWallet, defaultWallet, expiryStatus, sortedCards, fmtMoney, mo
 import { CATALOG, STORE_CATS, catalogById, normalizeStore, defaultStore, isInstalled, hasUpdate, updatesList, visibleApps, type StoreState, type StoreTab, type StoreCat, type StoreApp } from './lib/store';
 import { FILE_KINDS, FILE_QUOTA, KIND_META, fmtSize, utf8Bytes, validFileName, uniqueName, visibleFiles, storageUsed, trashUsed, type FileItem, type FileCat, type FileSort } from './lib/files';
 
-type Theme = 'light' | 'dark' | 'glass' | 'oled';
-interface Settings { theme: Theme; speed: number; reduced: boolean; reducedManual: boolean; sound: boolean }
-interface Notif { id: string; app: string; icon: string; hue: number; title: string; body: string; time: string }
 interface Note { id: string; title: string; body: string; updated: string; updatedAt: number }
 interface CalEvent { id: string; date: string; title: string }
 interface Msg { id: string; from: 'me' | 'them'; text: string; at: number }
@@ -32,7 +30,7 @@ interface Mail { id: string; from: string; subject: string; body: string; at: nu
 
 const store = createStorage();
 const systemReduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-const settings: Settings = loadJSON(store, 'phone18:settings', { theme: 'light', speed: 1, reduced: systemReduced(), reducedManual: false, sound: true });
+const settings: Settings = normalizeSettings(loadJSON<unknown>(store, 'phone18:settings', null), systemReduced());
 const defaultNotifs = (): Notif[] => [
   { id: 'n1', app: '信息', icon: '💬', hue: 130, title: '小林', body: '概念机的新交互看了吗？灵动岛展开好丝滑', time: '刚刚' },
   { id: 'n2', app: '日历', icon: '📅', hue: 0, title: '设计评审', body: '今天 15:00 · 带上最新原型', time: '12 分钟前' },
@@ -74,13 +72,13 @@ const defaultFiles = (): FileItem[] => { const now = Date.now(); const doc = (id
 const S = {
   screen: 'lock', app: '', unlocked: false, overlay: '' as '' | 'control' | 'notifs' | 'switcher' | 'island' | 'search',
   homePage: 0, jiggle: false, islandMode: 'idle' as 'idle' | 'music' | 'timer' | 'record' | 'nav' | 'call',
-  notifs: loadJSON<Notif[]>(store, 'phone18:notifications', defaultNotifs()),
-  cc: loadJSON(store, 'phone18:control-center', { wifi: true, bt: true, flight: false, focus: false, torch: false, timer: false, rec: false, bright: 72, vol: 46, flightSaved: null as null | { wifi: boolean; bt: boolean }, flightOverride: {} as { wifi?: boolean; bt?: boolean } }),
-  gallery: loadJSON(store, 'phone18:gallery', { count: 12, favs: [1, 4] as number[], shots: 0, deleted: [] as number[], meta: {} as Record<number, { zoom: number; front: boolean; mode: string }> }),
+  notifs: normalizeNotifs(loadJSON<unknown>(store, 'phone18:notifications', defaultNotifs())),
+  cc: normalizeCC(loadJSON<unknown>(store, 'phone18:control-center', null)),
+  gallery: normalizeGallery(loadJSON<unknown>(store, 'phone18:gallery', null)),
   notes: loadJSON<unknown>(store, 'phone18:notes', defaultNotes()) as Note[],
   events: loadJSON<unknown>(store, 'phone18:calendar', [{ id: 'e1', date: localISO(new Date()), title: '设计评审 15:00' }]) as CalEvent[],
-  music: loadJSON(store, 'phone18:music', { track: 0, pos: 24, playing: false, repeat: 'all' as 'off' | 'all' | 'one', shuffle: false }),
-  weather: loadJSON(store, 'phone18:weather', { city: '嘉兴', unit: 'C' as 'C' | 'F', offset: {} as Record<string, number>, updatedAt: 0, refreshCount: 0 }),
+  music: (() => { const m = loadJSON<unknown>(store, 'phone18:music', null); return (m && typeof m === 'object' && !Array.isArray(m) ? m : { track: 0, pos: 24, playing: false, repeat: 'all', shuffle: false }) as { track: number; pos: number; playing: boolean; repeat: 'off' | 'all' | 'one'; shuffle: boolean }; })(),
+  weather: (() => { const w = loadJSON<unknown>(store, 'phone18:weather', null); return (w && typeof w === 'object' && !Array.isArray(w) ? w : { city: '嘉兴', unit: 'C', offset: {}, updatedAt: 0, refreshCount: 0 }) as { city: string; unit: 'C' | 'F'; offset: Record<string, number>; updatedAt: number; refreshCount: number }; })(),
   recent: loadJSON<string[] | null>(store, 'phone18:recent', null) as unknown as string[], // 运行时可能为 null（首载种子），下方立即归一化
   threads: loadJSON<unknown>(store, 'phone18:messages', defaultThreads()) as Thread[],
   calls: loadJSON<unknown>(store, 'phone18:calls', []) as CallRec[],
@@ -105,16 +103,9 @@ const CITIES: Record<string, { temp: number; cond: string; icon: string; kind: s
   '嘉兴': { temp: 18, cond: '晴间多云', icon: '⛅', kind: 'sun' }, '杭州': { temp: 16, cond: '小雨', icon: '🌧️', kind: 'rain' },
   '上饶': { temp: 20, cond: '晴', icon: '☀️', kind: 'sun' }, '哈尔滨': { temp: -6, cond: '小雪', icon: '🌨️', kind: 'snow' },
 };
-S.gallery.deleted ??= []; S.gallery.meta ??= {};
-S.recent = [...new Set((S.recent ?? ['camera', 'music', 'settings', 'weather']).filter(id => appById(id)))].slice(0, 6);
-S.cc.flightSaved ??= null; S.cc.flightOverride ??= {}; S.cc.rec = false; S.cc.timer = false; // 录制/计时不跨会话恢复，避免幽灵状态（计时锚点只存内存）
-// 载入校验（脏数据自愈：首次 render 的 persist 会写回合法值）
-if (!(['light', 'dark', 'glass', 'oled'] as string[]).includes(settings.theme)) settings.theme = 'light';
-if (![0.5, 1, 1.5].includes(settings.speed)) settings.speed = 1;
-// reduced 迁移：旧存储无 reducedManual 时，与系统值不同视为用户手动选择（保偏好），相同视为跟随系统
-if (typeof settings.reducedManual !== 'boolean') settings.reducedManual = typeof settings.reduced === 'boolean' && settings.reduced !== systemReduced();
-if (typeof settings.reduced !== 'boolean' || !settings.reducedManual) settings.reduced = systemReduced();
-if (typeof settings.sound !== 'boolean') settings.sound = true;
+S.recent = [...new Set((Array.isArray(S.recent) ? S.recent : ['camera', 'music', 'settings', 'weather']).filter(id => appById(id)))].slice(0, 6);
+setBlipVolume(S.cc.vol); // 音量载入同步（归一化后）
+// 载入校验（脏数据自愈：首次 render 的 persist 会写回合法值；settings/cc/gallery/notifs 见 lib/state normalize*）
 S.music.repeat = (['off', 'all', 'one'] as string[]).includes(S.music.repeat) ? S.music.repeat : 'all';
 S.music.shuffle = S.music.shuffle === true;
 if (!Number.isInteger(S.music.track) || S.music.track < 0 || S.music.track >= TRACKS.length) { S.music.track = 0; S.music.pos = 0; }
@@ -214,7 +205,7 @@ const later = (ms: number, fn: () => void) => { const t = window.setTimeout(fn, 
 function cleanup() { timers.forEach(t => { clearInterval(t); clearTimeout(t); }); timers = []; rafCleanup?.(); rafCleanup = null; trapCleanup?.(); trapCleanup = null; }
 const $ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => r.querySelector<T>(s);
 const $$ = <T extends HTMLElement = HTMLElement>(s: string, r: ParentNode = document) => [...r.querySelectorAll<T>(s)];
-const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
 const nowTime = () => new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 const todayStr = () => new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' });
 // 常驻 live region（挂 body、#app 外，全量 re-render 不重建）：只播模式/状态变化，不播每秒秒数
@@ -255,7 +246,7 @@ function persist() {
   saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:recent', S.recent); saveJSON(store, 'phone18:weather', S.weather);
   saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls); saveJSON(store, 'phone18:alarms', S.alarms); saveJSON(store, 'phone18:mail', S.mails); saveJSON(store, 'phone18:maps', S.maps); saveJSON(store, 'phone18:files', S.files); saveJSON(store, 'phone18:health', S.health); saveJSON(store, 'phone18:wallet', S.wallet); saveJSON(store, 'phone18:store', S.storeApp);
   saveJSON(store, 'phone18:lastRoute', location.hash);
-  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, unlocked: S.unlocked, lockCamera, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta), maps: S.maps, nav: navState ? navState.plan.placeId : '', files: S.files.map(f => f.id), filesTrash: S.files.filter(f => f.trashed).length, health: { goal: S.health.goal, waterGoal: S.health.waterGoal, days: S.health.days.map(d => ({ ...d })) }, wallet: { cards: S.wallet.cards.map(c => c.id), defaultId: S.wallet.defaultId, txns: S.wallet.txns.length }, storeApp: { installed: { ...S.storeApp.installed }, wishlist: [...S.storeApp.wishlist], updates: updatesList(S.storeApp).map(a => a.id) } };
+  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, unlocked: S.unlocked, lockCamera, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, cc: { ...S.cc }, gallery: { count: S.gallery.count, shots: S.gallery.shots, favs: [...S.gallery.favs], deleted: [...S.gallery.deleted] }, notifs: S.notifs.map(n=>n.id), unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta), maps: S.maps, nav: navState ? navState.plan.placeId : '', files: S.files.map(f => f.id), filesTrash: S.files.filter(f => f.trashed).length, health: { goal: S.health.goal, waterGoal: S.health.waterGoal, days: S.health.days.map(d => ({ ...d })) }, wallet: { cards: S.wallet.cards.map(c => c.id), defaultId: S.wallet.defaultId, txns: S.wallet.txns.length }, storeApp: { installed: { ...S.storeApp.installed }, wishlist: [...S.storeApp.wishlist], updates: updatesList(S.storeApp).map(a => a.id) } };
 }
 function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
@@ -344,7 +335,7 @@ function searchRow(a: { id: string; name: string; icon: string }) { const bd = b
   return `<button class="listrow" data-app="${a.id}" aria-label="打开${a.name}${bd.n ? `，${bd.n} ${bd.unit}` : ''}">${a.icon} ${a.name}${bd.n ? `<span class="rowbadge">${badgeText(bd.n)}</span>` : ''}</button>`; }
 function overlayHTML() {
   if (S.overlay === 'control') {
-    const t = (k: string, icon: string, label: string) => { const on = Boolean((S.cc as Record<string, unknown>)[k]);
+    const t = (k: string, icon: string, label: string) => { const on = Boolean((S.cc as unknown as Record<string, unknown>)[k]);
       const st = k === 'timer' ? (timerState.status === 'paused' ? '已暂停' : on ? '计时中' : '未运行') : k === 'rec' ? (on ? '录制中' : '未运行') : (on ? '开' : '关');
       return `<button class="cc-tile" data-cc="${k}" aria-pressed="${on}" aria-label="${label}，${st}" data-testid="cc-${k}"><span class="g">${icon}</span>${label}<small data-cc-state>${st}</small></button>`; };
     return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-modal="true" aria-label="控制中心" data-testid="control-center">
@@ -710,6 +701,13 @@ function appHTML(id: string): string {
       <div class="rowline"><span>减少动态效果</span><button class="switch" role="switch" aria-checked="${settings.reduced}" data-set-toggle="reduced" aria-label="减少动态效果"></button></div>
       <div class="rowline"><span>音效</span><button class="switch" role="switch" aria-checked="${settings.sound}" data-set-toggle="sound" aria-label="音效"></button></div>
       <div class="rowline"><span>灵动岛活动</span><button data-open-island>选择 ›</button></div></div>
+      <div class="card" role="group" aria-label="连接与状态"><b>连接与状态</b>
+      ${([['wifi', 'Wi-Fi'], ['bt', '蓝牙'], ['flight', '飞行模式'], ['focus', '专注模式'], ['torch', '手电筒']] as const).map(([k, label]) => `<div class="rowline"><span>${label}</span><button class="switch" role="switch" aria-checked="${S.cc[k]}" data-cc="${k}" data-testid="set-cc-${k}" aria-label="${label}"></button></div>`).join('')}
+      <label class="rowline" for="set-bright">☀️ 亮度 <b data-bright-val>${S.cc.bright}%</b></label>
+      <input type="range" id="set-bright" min="5" max="100" value="${S.cc.bright}" data-bright aria-label="亮度" aria-valuetext="${S.cc.bright}%">
+      <label class="rowline" for="set-vol">🔊 音量 <b data-vol-val>${S.cc.vol}%</b></label>
+      <input type="range" id="set-vol" min="0" max="100" value="${S.cc.vol}" data-vol aria-label="音量" aria-valuetext="${S.cc.vol}%">
+      <p class="muted">与控制中心共用同一状态，任一处修改另一处同步（模拟）。</p></div>
       <div class="card"><b>存储</b><p class="muted">所有数据仅保存在本机浏览器（phone18: 命名空间）${store.persistent ? '' : '；当前 localStorage 不可用，本次状态不会保留'}。</p>
       <button class="primary" data-reset data-testid="reset-data">清空本地数据</button></div>
       <div class="card"><b>关于</b><p class="muted">Phone 18 Concept 是非官方概念设计，不代表任何真实产品、规格或发布信息，与任何厂商无关联。图标与图片均为自制 / 代码生成。</p></div>
@@ -1109,7 +1107,7 @@ function render() {
       <span class="zones"><button data-zone="notifs" aria-label="打开通知中心"></button><button data-zone="island" aria-label="灵动岛"></button><button data-zone="control" aria-label="打开控制中心"></button></span></div>
     <button class="island ${S.overlay === 'island' ? 'expanded' : ''}" data-island data-testid="island" aria-label="灵动岛，当前 ${S.islandMode}">${islandLabel()}</button>
     ${overlayHTML()}${islandExpandedHTML()}${resetOpen ? `<div class="modal-wrap"><div class="modal" role="alertdialog" aria-modal="true" aria-label="清空确认" data-testid="reset-dialog"><h3>清空本地数据？</h3>
-      <p class="muted">设置、控制中心、通知、备忘录、日程、相册、音乐、最近使用将恢复初始 Mock，并回到主屏。</p>
+      <p class="muted">将清除本机全部本地模拟数据（系统设置、控制中心、通知与各应用数据、最近使用），恢复初始 Mock 并回到主屏。</p>
       <button class="primary" data-confirm-reset>确认清空</button> <button data-cancel-reset>取消</button></div></div>` : ''}
     <button class="homebar ${onLight ? 'on-light' : ''}" data-homebar data-testid="homebar" aria-label="手势条：点击回主屏，上滑多任务"><i></i></button>
   </div></div></div>
@@ -1366,11 +1364,22 @@ function bind() {
     if (k === 'focus') msg = on ? '专注模式已打开，通知已静默' : '专注模式已关闭';
     refreshIsland(); blip(settings.sound, 540); render(); toast(msg);
   }));
-  const bright = $<HTMLInputElement>('[data-bright]', root);
-  bright?.addEventListener('input', () => { S.cc.bright = Number(bright.value); bright.setAttribute('aria-valuetext', bright.value + '%'); $('[data-bright-val]')!.textContent = bright.value + '%'; screen.style.filter = `brightness(${0.55 + S.cc.bright / 100 * 0.55})`; persist(); });
-  const vol = $<HTMLInputElement>('[data-vol]', root);
-  vol?.addEventListener('input', () => { S.cc.vol = Number(vol.value); vol.setAttribute('aria-valuetext', vol.value + '%'); $('[data-vol-val]')!.textContent = vol.value + '%'; persist(); });
-  vol?.addEventListener('change', () => { if (S.cc.vol > 0) blip(settings.sound, 320 + S.cc.vol * 6); });
+  // 亮度/音量滑杆设置页与控制中心共存：全绑、input 只局部同步同类滑杆/标签（不整页 render，拖动不中断、焦点不丢）
+  $$<HTMLInputElement>('[data-bright]', root).forEach(el => el.addEventListener('input', () => {
+    S.cc.bright = Number(el.value);
+    $$<HTMLInputElement>('[data-bright]', root).forEach(x => { x.value = el.value; x.setAttribute('aria-valuetext', el.value + '%'); });
+    $$('[data-bright-val]', root).forEach(x => x.textContent = el.value + '%');
+    screen.style.filter = `brightness(${0.55 + S.cc.bright / 100 * 0.55})`; persist();
+  }));
+  $$<HTMLInputElement>('[data-vol]', root).forEach(el => {
+    el.addEventListener('input', () => {
+      S.cc.vol = Number(el.value); setBlipVolume(S.cc.vol);
+      $$<HTMLInputElement>('[data-vol]', root).forEach(x => { x.value = el.value; x.setAttribute('aria-valuetext', el.value + '%'); });
+      $$('[data-vol-val]', root).forEach(x => x.textContent = el.value + '%');
+      persist();
+    });
+    el.addEventListener('change', () => { if (S.cc.vol > 0) blip(settings.sound, 320 + S.cc.vol * 6); }); // 松手才播一次，拖动不刷
+  });
   $$('[data-cc-play]', root).forEach(b => b.addEventListener('click', togglePlay));
   // notifications
   $$('[data-clear-notif]', root).forEach(b => b.addEventListener('click', () => removeNotif(b.dataset.clearNotif!)));
@@ -1508,10 +1517,10 @@ function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏�
   installing.forEach(j => clearInterval(j.handle)); installing.clear(); storeBatch = null; S.storeApp = defaultStore(); storeTab = 'today'; storeCat = '全部'; storeQuery = ''; storeOpen = ''; S.health = defaultHealth(localISO(new Date())); heartDraft = ''; heartErr = false; S.wallet = defaultWallet(localISO(new Date())); walletOpen = ''; walletForm = false; walletDraft = freshWalletDraft(); walletErr = ''; lastWalletActAt = 0; S.threads = defaultThreads(); S.mails = defaultMails(); S.maps = { favs: [], recents: [] }; S.files = defaultFiles(); fileCat = 'all'; fileQuery = ''; fileSort = 'recent'; fileOpen = ''; fileDraft = null; lastFileCreateAt = 0; pendingFileFocus = false; navState = null; mapQuery = ''; mapCat = '全部'; mapSel = 'park'; mapMode = 'walk'; mailFolder = 'inbox'; mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; mailQuery = ''; lastMailSendAt = 0; S.calls = []; S.alarms = [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]; sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] }; alarmDraft = { time: '', label: '' }; stopTimer(); msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
   Object.assign(settings, { theme: 'light', speed: 1, reduced: systemReduced(), reducedManual: false, sound: true });
   S.notifs = defaultNotifs(); S.notes = defaultNotes();
-  S.gallery = { count: 12, favs: [1, 4], shots: 0, deleted: [], meta: {} }; galView = -1; galZoom = 1; galSel.clear(); galSelect = false;
+  S.gallery = defaultGallery(); galView = -1; galZoom = 1; galSel.clear(); galSelect = false;
   S.events = [{ id: 'e1', date: localISO(new Date()), title: '设计评审 15:00' }]; calMonth = new Date(); calSel = localISO(new Date());
   S.music = { track: 0, pos: 24, playing: false, repeat: 'all', shuffle: false }; shuffleHist = []; seeking = false;
-  S.cc = { wifi: true, bt: true, flight: false, focus: false, torch: false, timer: false, rec: false, bright: 72, vol: 46, flightSaved: null, flightOverride: {} };
+  S.cc = defaultCC(); setBlipVolume(S.cc.vol);
   S.weather = { city: '嘉兴', unit: 'C', offset: {}, updatedAt: 0, refreshCount: 0 }; S.recent = ['camera', 'music', 'settings', 'weather'];
   S.islandMode = 'idle'; S.timerSec = 300; S.callSec = 0; recStartedAt = 0; timerEndsAt = 0; callStartedAt = 0; musicAnchorAt = 0; camRec = { on: false, startedAt: 0 };
   S.homePage = 0; S.jiggle = false; S.overlay = ''; noteEdit = ''; noteDraft = { title: '', body: '' }; noteQuery = ''; calcState = freshCalc();
@@ -1575,6 +1584,7 @@ function calcPress(k: string) { // cur 恒为合法数字串，错误态走 erro
 function bindApps(root: HTMLElement) {
   // camera
   $('[data-shutter]', root)?.addEventListener('click', e => {
+    if (S.gallery.count + S.gallery.shots >= GALLERY_MAX && !camRec.on) { toast(`相册已达上限 ${GALLERY_MAX} 张（模拟），删除一些再拍`); return; }
     if (camMode === '视频') {
       if (camRec.on) { const msg = stopCamRec(); render(); toast(msg); }
       else { camRec = { on: true, startedAt: Date.now() }; blip(settings.sound, 980); render(); toast('开始录制（模拟）'); }

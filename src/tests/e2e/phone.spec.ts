@@ -1517,3 +1517,61 @@ test('round17: badges/store cap, dynamic tiles, status summary, search IME/enter
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('app-camera')).toBeVisible();
 });
+
+test('round18: dirty early-state healing (settings/cc/gallery/notifs/music/weather non-object)', async ({ page }) => {
+  await page.evaluate(() => {
+    localStorage.setItem('phone18:settings', JSON.stringify('broken'));
+    localStorage.setItem('phone18:control-center', JSON.stringify({ wifi: 'yes', bt: 0, flight: false, bright: 9999, vol: -5, flightSaved: { wifi: false, bt: false }, rec: true }));
+    localStorage.setItem('phone18:gallery', JSON.stringify({ count: 1e9, shots: 5, favs: 'x', deleted: [0, 0, 99999], meta: 'x' }));
+    localStorage.setItem('phone18:notifications', JSON.stringify('broken'));
+    localStorage.setItem('phone18:music', JSON.stringify([1, 2]));
+    localStorage.setItem('phone18:weather', JSON.stringify(42));
+    localStorage.setItem('phone18:recent', JSON.stringify('broken'));
+  });
+  await page.reload();
+  await expect(page.getByTestId('lock-screen')).toBeVisible(); // 不崩整页
+  await expect(page.getByTestId('lock-notifs')).toContainText('没有新通知'); // 非数组回空不复活种子
+  const st = await page.evaluate(() => (window as any).__PHONE_STATE__);
+  expect(st.cc).toMatchObject({ wifi: true, bt: true, bright: 100, vol: 0, flightSaved: null, rec: false });
+  expect(st.gallery.count + st.gallery.shots).toBe(500);
+  expect(st.gallery.favs).toEqual([]); expect(st.gallery.deleted).toEqual([0]);
+  expect(st.settings.theme).toBe('light'); expect(st.music.track).toBe(0); expect(st.weather.city).toBe('嘉兴');
+  // 自愈写回：存储中已是合法值
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('phone18:control-center')!));
+  expect(saved.bright).toBe(100); expect(saved.wifi).toBe(true);
+  // 相册达上限拒绝拍摄
+  await unlock(page); await openApp(page, 'camera');
+  await page.locator('[data-shutter]').click();
+  await expect(page.locator('.toast')).toContainText('相册已达上限');
+});
+
+test('round18: settings connectivity + sliders share CC state both ways, reset copy', async ({ page }) => {
+  await unlock(page); await openApp(page, 'settings');
+  await expect(page.getByTestId('set-cc-wifi')).toHaveAttribute('aria-checked', 'true');
+  await page.getByTestId('set-cc-flight').click(); // 设置页开飞行：Wi-Fi 显示关（同源派生）
+  await expect(page.getByTestId('set-cc-flight')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('set-cc-wifi')).toHaveAttribute('aria-checked', 'false');
+  // 设置页滑杆改亮度/音量
+  await page.locator('#set-bright').fill('30');
+  await page.locator('#set-vol').fill('0');
+  let st = await page.evaluate(() => (window as any).__PHONE_STATE__);
+  expect(st.cc.bright).toBe(30); expect(st.cc.vol).toBe(0);
+  // 打开控制中心（浮层与设置页滑杆共存）：显示同步，改浮层滑杆同步回设置页
+  await page.getByRole('button', { name: '打开控制中心' }).click();
+  await expect(page.getByTestId('cc-flight')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#cc-bright')).toHaveValue('30');
+  await expect(page.locator('#cc-vol')).toHaveValue('0');
+  await page.locator('#cc-bright').fill('80');
+  await expect(page.locator('#set-bright')).toHaveValue('80'); // 不可见的那个也同步
+  await expect(page.locator('#set-bright')).toHaveAttribute('aria-valuetext', '80%');
+  await page.getByTestId('cc-flight').click(); // 关飞行恢复 Wi-Fi（单出口逻辑）
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('set-cc-wifi')).toHaveAttribute('aria-checked', 'true');
+  st = await page.evaluate(() => (window as any).__PHONE_STATE__);
+  expect(st.cc).toMatchObject({ flight: false, wifi: true, bright: 80 });
+  // 清空弹窗文案概括全部数据
+  await page.getByTestId('reset-data').click();
+  await expect(page.getByTestId('reset-dialog')).toContainText('全部本地模拟数据');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('reset-dialog')).toHaveCount(0);
+});
