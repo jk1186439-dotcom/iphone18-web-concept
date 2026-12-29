@@ -4,4 +4,4 @@
 @keyframes jiggle{0%{transform:rotate(-2deg)}50%{transform:rotate(2deg)}100%{transform:rotate(-2deg)}}
 @keyframes wave{0%,100%{transform:scaleY(.4)}50%{transform:scaleY(1)}}
 @keyframes fall{to{transform:translateY(110%)}}
-.rise{animation:rise var(--dur) var(--spring) both}.pop{animation:pop .45s var(--spring)}
+.rise{animation:rise var(--dur) var(--spring) both}.pop{animation:pop calc(var(--dur)*1.4) var(--spring)}

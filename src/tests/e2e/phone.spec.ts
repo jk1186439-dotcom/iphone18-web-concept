@@ -1575,3 +1575,47 @@ test('round18: settings connectivity + sliders share CC state both ways, reset c
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('reset-dialog')).toHaveCount(0);
 });
+
+test('round19: speed-scaled durations, scaleX bars, eco decor, notif drag no transition', async ({ page }) => {
+  await unlock(page);
+  await page.locator('[data-speed="0.5"]').click(); // 0.5x: --dur=640ms, page 过渡 ~1s
+  const pageDur = await page.evaluate(() => getComputedStyle(document.querySelector('.page')!).transitionDuration);
+  expect(parseFloat(pageDur)).toBeGreaterThan(0.9);
+  await page.locator('[data-speed="1"]').click();
+  // 通知左滑跟手期 transition:none，松手回弹恢复
+  await page.getByRole('button', { name: '打开通知中心' }).click();
+  const card = page.locator('[data-notif]').first();
+  const box = await card.boundingBox();
+  await page.mouse.move(box!.x + box!.width * 0.8, box!.y + box!.height / 2);
+  await page.mouse.down(); await page.mouse.move(box!.x + box!.width * 0.8 - 40, box!.y + box!.height / 2, { steps: 5 });
+  expect(await card.evaluate(el => (el as HTMLElement).style.transition)).toBe('none');
+  await page.mouse.up();
+  expect(await card.evaluate(el => (el as HTMLElement).style.transition)).toBe('');
+  await page.keyboard.press('Escape');
+  // 音乐进度条 scaleX 呈现（不改 width）
+  await openApp(page, 'music');
+  const barStyle = await page.locator('[data-music-bar]').evaluate(el => (el as HTMLElement).style.transform);
+  expect(barStyle).toContain('scaleX(');
+  await page.locator('[data-play]').click();
+  // eco：唱片降速不消失、天气粒子不生成
+  await page.evaluate(() => document.documentElement.classList.add('eco'));
+  const discDur = await page.evaluate(() => getComputedStyle(document.querySelector('.disc-big')!).animationDuration);
+  expect(discDur).toBe('18s');
+  await page.getByTestId('homebar').click(); await openApp(page, 'weather');
+  await expect(page.locator('.particle')).toHaveCount(0);
+});
+
+test('round19: undo toast pauses while undo button focused, resumes after blur', async ({ page }) => {
+  await unlock(page);
+  await page.getByRole('button', { name: '打开通知中心' }).click();
+  await page.clock.install();
+  await page.locator('[data-clear-all]').click();
+  const undo = page.locator('.toast button');
+  await expect(undo).toBeVisible();
+  await undo.focus();
+  await page.clock.fastForward(10000); // 超过 6s：聚焦暂停，不消失
+  await expect(page.locator('.toast')).toBeVisible();
+  await undo.evaluate(el => (el as HTMLElement).blur());
+  await page.clock.fastForward(7000); // 续跑剩余后到期消失
+  await expect(page.locator('.toast')).toHaveCount(0);
+});

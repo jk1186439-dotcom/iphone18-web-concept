@@ -9,7 +9,7 @@ import { grad } from './lib/image';
 import { uid } from './lib/hash';
 import { toast } from './motion/toast';
 import { onSwipe, onLongPress } from './motion/gestures';
-import { progressPct } from './motion/progress';
+import { progressPct, barScale, setBar } from './motion/progress';
 import { trapFocus } from './lib/a11y';
 import { localISO, isValidISODate, formatTemp, dayLabel } from './lib/datetime';
 import { normalizeBrowserUrl, browserTitle } from './lib/browser';
@@ -574,7 +574,7 @@ const storeRowLabel = (a: StoreApp) => {
 };
 function storeActHTML(a: StoreApp): string { // 按钮 label 随状态；安装/更新中只给取消（不可卸载）
   const job = installing.get(a.id);
-  if (job) return `<span class="loadbar" style="width:72px" data-store-progress="${a.id}" role="progressbar" aria-label="${job.kind === 'install' ? '正在安装' : '正在更新'} ${esc(a.name)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${job.pct}" aria-valuetext="${job.kind === 'install' ? '正在安装' : '正在更新'} ${esc(a.name)}，${job.pct}%"><i style="width:${job.pct}%"></i></span>
+  if (job) return `<span class="loadbar" style="width:72px" data-store-progress="${a.id}" role="progressbar" aria-label="${job.kind === 'install' ? '正在安装' : '正在更新'} ${esc(a.name)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${job.pct}" aria-valuetext="${job.kind === 'install' ? '正在安装' : '正在更新'} ${esc(a.name)}，${job.pct}%"><i style="transform:${barScale(job.pct)}"></i></span>
     <button data-store-cancel="${a.id}" aria-label="取消${job.kind === 'install' ? '安装' : '更新'} ${esc(a.name)}">取消</button>`;
   if (!isInstalled(S.storeApp, a.id)) return `<button class="primary" data-store-act="get:${a.id}" aria-label="获取 ${esc(a.name)}（模拟安装）">获取</button>`;
   if (hasUpdate(S.storeApp, a)) return `<button class="primary" data-store-act="update:${a.id}" aria-label="更新 ${esc(a.name)} 到 v${a.version}（模拟）">更新</button>
@@ -624,7 +624,7 @@ function startInstall(id: string, kind: 'install' | 'update'): boolean {
     const bar = document.querySelector<HTMLElement>(`[data-store-progress="${id}"]`);
     if (bar) { bar.setAttribute('aria-valuenow', String(cur.pct));
       bar.setAttribute('aria-valuetext', `${cur.kind === 'install' ? '正在安装' : '正在更新'} ${app.name}，${cur.pct}%`);
-      const fill = bar.querySelector('i'); if (fill) fill.style.width = cur.pct + '%'; }
+      setBar(bar.querySelector('i'), cur.pct); }
   }, 150);
   installing.set(id, job);
   announce(`store:${id}:start:${token}`, kind === 'install' ? `正在安装 ${app.name}` : `正在更新 ${app.name}`);
@@ -715,7 +715,7 @@ function appHTML(id: string): string {
     case 'music': { const t = TRACKS[S.music.track]!; return `<div class="appview ${S.music.playing ? 'playing' : ''}" data-testid="app-music">${appHead('音乐')}<div class="scroll">
       <div class="disc-big"><i>🎵</i></div><div style="text-align:center"><b style="font-size:21px">${esc(t.title)}</b>
       <p class="muted">${esc(t.artist)} · 概念专辑</p></div>
-      <div class="progress"><i data-music-bar style="width:${progressPct(S.music.pos, t.dur)}%"></i></div>
+      <div class="progress"><i data-music-bar style="transform:${barScale(progressPct(S.music.pos, t.dur))}"></i></div>
       <div style="padding:0 22px"><input type="range" data-seek data-testid="music-seek" min="0" max="${t.dur}" step="1" value="${Math.floor(S.music.pos)}" aria-label="播放进度" aria-valuetext="${fmtDur(Math.floor(S.music.pos))} / ${fmtDur(t.dur)}"></div>
       <div style="display:flex;justify-content:space-between;padding:0 22px" class="muted"><span data-music-pos>${fmtDur(Math.floor(S.music.pos))}</span><span>${fmtDur(t.dur)}</span></div>
       <div class="controls"><button data-track="-1" aria-label="上一首">⏮</button>
@@ -728,7 +728,7 @@ function appHTML(id: string): string {
       <div class="card"><b>播放队列</b>${TRACKS.map((x, i) => { const cur = i === S.music.track; return `<button class="listrow" data-pick-track="${i}" ${cur ? 'aria-current="true"' : ''} aria-label="${esc(x.title)}，${esc(x.artist)}${cur ? (S.music.playing ? '，播放中，点按暂停' : '，已暂停，点按播放') : ''}">${cur ? (S.music.playing ? '▶' : '⏸') : '🎵'} ${esc(x.title)}${cur ? `<span class="muted">${S.music.playing ? '播放中' : '已暂停'}</span>` : ''}<span class="muted" style="margin-left:auto">${esc(x.artist)}</span></button>`; }).join('')}</div></div></div>`; }
     case 'weather': { const w = getCity(); const base = cityTempC(); const now = new Date();
       const todayISO = localISO(now), tomorrowISO = localISO(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
-      const parts = settings.reduced ? '' : Array.from({ length: w.kind === 'sun' ? 14 : 42 }, (_, i) =>
+      const parts = (settings.reduced || document.documentElement.classList.contains('eco')) ? '' : Array.from({ length: w.kind === 'sun' ? 14 : 42 }, (_, i) =>
       `<span class="particle" style="left:${(i * 37) % 100}%;animation-duration:${2.4 + (i % 5) * .5}s;animation-delay:${(i % 9) * .35}s;${w.kind === 'rain' ? 'height:13px;width:2px;border-radius:2px' : ''}"></span>`).join('');
       const hourly = Array.from({ length: 8 }, (_, i) => { const d = new Date(now.getTime() + i * 3600000); const t = base + Math.round(Math.sin(i) * 3);
         return `<div aria-label="${localISO(d) === todayISO ? '今天' : '明天'} ${d.getHours()} 时，${fmtT(t)} 度${S.weather.unit === 'F' ? '华氏' : '摄氏'}">${localISO(d) === todayISO ? '' : '明天<br>'}${d.getHours()}时<br><span style="font-size:19px">${w.icon}</span><br>${fmtT(t)}°</div>`; }).join('');
@@ -781,7 +781,7 @@ function appHTML(id: string): string {
       return `<div class="appview" data-testid="app-browser">${appHead('浏览器')}
       <div class="addr"><button class="iconbtn" data-b-back ${tab.idx === 0 ? 'disabled' : ''} aria-label="后退${tab.idx === 0 ? '（已到最前）' : `到 ${esc(tab.hist[tab.idx - 1]!)}`}">‹</button><button class="iconbtn" data-b-fwd ${tab.idx >= tab.hist.length - 1 ? 'disabled' : ''} aria-label="前进${tab.idx >= tab.hist.length - 1 ? '（已到最后）' : `到 ${esc(tab.hist[tab.idx + 1]!)}`}">›</button>
       <input class="field" data-b-url value="${esc(url)}" aria-label="地址"><button class="primary" data-b-go>前往</button></div>
-      <div class="loadbar"><i data-b-load style="width:100%"></i></div>
+      <div class="loadbar"><i data-b-load style="transform:${barScale(100)}"></i></div>
       <div class="seg" style="padding:10px 16px 0">${browserTabs.map((t, i) => `<button data-b-tab="${i}" aria-pressed="${browserTab === i}" aria-label="标签 ${i + 1}，当前页 ${esc(browserTitle(t.hist[t.idx]!))}">标签 ${i + 1}</button>`).join('')}</div>
       <div class="scroll"><div class="card spot"><b>${esc(browserTitle(url))}</b>
       <p class="muted">本地 Mock 页面，不请求外部网络。当前地址：${esc(url)}（标签 ${browserTab + 1}）</p></div>
@@ -897,7 +897,7 @@ function appHTML(id: string): string {
       </div>
       ${nav && navPlace && pr ? `<div class="card" data-testid="nav-card"><b>🧭 导航中：去${navPlace.name}</b>
         <p class="muted" style="margin:6px 0"><span data-nav-step>${esc(nav.plan.steps[pr.stepIdx]!.text)}</span> · 剩 <span data-nav-remain>${fmtDistance(pr.remainM)}</span> · ${TRAVEL_NAMES[nav.plan.mode]}</p>
-        <div class="loadbar"><i data-nav-bar style="width:${Math.min(100, Math.max(0, (1 - pr.remainM / nav.plan.total) * 100))}%"></i></div>
+        <div class="loadbar"><i data-nav-bar style="transform:${barScale((1 - pr.remainM / nav.plan.total) * 100)}"></i></div>
         <button class="primary" data-end-nav data-testid="end-nav" style="background:#ff3b30;margin-top:10px">结束导航</button></div>` : ''}
       <div style="padding:0 16px 6px"><input class="field" type="search" data-map-search data-testid="map-search" value="${esc(mapQuery)}" placeholder="搜索地点…" aria-label="搜索地点">
       <div data-map-meta>${mapMetaHTML()}</div></div>
@@ -939,7 +939,7 @@ function appHTML(id: string): string {
       return `<div class="appview" data-testid="app-files">${appHead('文件', `<button class="iconbtn" data-file-new data-testid="file-new" aria-label="新建文本文件">＋</button>`)}
         <p class="muted" style="padding:0 18px" data-testid="file-summary">本地模拟文件，不读取真实文件系统</p>
         <div class="card" style="margin-top:0"><b>存储</b> <span class="muted" data-testid="file-storage">已用 ${fmtSize(used)} / ${fmtSize(FILE_QUOTA)}（含最近删除 ${fmtSize(trash)}）</span>
-        <div class="loadbar" style="margin:10px 0 2px" role="progressbar" aria-label="存储已用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><i style="width:${pct}%"></i></div></div>
+        <div class="loadbar" style="margin:10px 0 2px" role="progressbar" aria-label="存储已用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(pct)}"><i style="transform:${barScale(pct)}"></i></div></div>
         <div class="seg" style="padding:0 16px" role="group" aria-label="文件分类">${FILE_CATS.map(([k, l]) =>
           `<button data-file-cat="${k}" aria-pressed="${fileCat === k}">${l}</button>`).join('')}</div>
         <div style="padding:2px 16px 6px"><input class="field" type="search" data-file-search value="${esc(fileQuery)}" placeholder="搜索当前分类…" aria-label="搜索文件">
@@ -966,7 +966,7 @@ function appHTML(id: string): string {
         <div class="seg" style="justify-content:center">${stepBtn('steps-500', '减少 500 步', day.steps <= 0)}${stepBtn('steps+500', '增加 500 步', day.steps >= STEPS_MAX)}</div>
       </div>
       <div class="card"><b>💧 饮水</b> <span data-testid="health-water">${day.water} / ${S.health.waterGoal} ml</span>
-        <div class="loadbar" style="margin:10px 0" role="progressbar" aria-label="今日饮水" aria-valuemin="0" aria-valuemax="${S.health.waterGoal}" aria-valuenow="${Math.min(day.water, S.health.waterGoal)}" aria-valuetext="已喝 ${day.water} 毫升，目标 ${S.health.waterGoal} 毫升"><i style="width:${Math.min(100, day.water / S.health.waterGoal * 100)}%"></i></div>
+        <div class="loadbar" style="margin:10px 0" role="progressbar" aria-label="今日饮水" aria-valuemin="0" aria-valuemax="${S.health.waterGoal}" aria-valuenow="${Math.min(day.water, S.health.waterGoal)}" aria-valuetext="已喝 ${day.water} 毫升，目标 ${S.health.waterGoal} 毫升"><i style="transform:${barScale(day.water / S.health.waterGoal * 100)}"></i></div>
         <div class="seg" style="margin:0">${stepBtn('water-250', '减少一杯 250 毫升', day.water <= 0)}<button class="primary" data-health-act="water+250" data-testid="health-drink" ${day.water >= WATER_MAX ? 'disabled' : ''}>喝一杯 +250ml</button></div></div>
       <div class="card"><b>😴 睡眠</b> <span data-testid="health-sleep">${fmtSleep(day.sleepMin)}</span>
         <div class="seg">${stepBtn('sleep-30', '减少 30 分钟睡眠', day.sleepMin <= 0)}${stepBtn('sleep+30', '增加 30 分钟睡眠', day.sleepMin >= SLEEP_MAX)}</div>
@@ -1153,12 +1153,12 @@ function tickOnce() { // 1s interval 与 visibilitychange 回前台共用；过�
   if (S.music.playing && !seeking) {
     syncMusicPos(); const t = TRACKS[S.music.track]!;
     if (S.music.pos >= t.dur) { onTrackEnd(); reanchorMusic(); render(); return; }
-    const bar = $('[data-music-bar]'); if (bar) bar.style.width = progressPct(S.music.pos, t.dur) + '%';
+    setBar($('[data-music-bar]'), progressPct(S.music.pos, t.dur));
     const pos = $('[data-music-pos]'); if (pos) pos.textContent = fmtDur(Math.floor(S.music.pos));
     const seek = $<HTMLInputElement>('[data-seek]'); if (seek) { seek.value = String(Math.floor(S.music.pos)); seek.setAttribute('aria-valuetext', `${fmtDur(Math.floor(S.music.pos))} / ${fmtDur(t.dur)}`); }
     const before = S.islandMode; refreshIsland();
     if (S.islandMode !== before) { const isl = $('[data-island]'); if (isl) { isl.innerHTML = islandLabel(); isl.setAttribute('aria-label', `灵动岛，当前 ${S.islandMode}`); } lastRenderedMode = S.islandMode; announce('mode:' + S.islandMode, MODE_NAMES[S.islandMode]!); }
-    persist();
+    if (Date.now() - lastMusicPersist > 5000) { lastMusicPersist = Date.now(); persist(); } // tick 落盘节流 5s；用户操作/隐藏/关页即时补写
   }
   if (camRec.on) { const e = $('[data-cam-rec-time]'); if (e) e.textContent = fmtDur(Math.max(0, Math.floor((Date.now() - camRec.startedAt) / 1000))); }
   if (S.cc.rec && recStartedAt) { const e = $('[data-testid=island-rec]'); if (e) e.textContent = `录制中 ${fmtDur(Math.max(0, Math.floor((Date.now() - recStartedAt) / 1000)))}`; }
@@ -1175,7 +1175,7 @@ function tickOnce() { // 1s interval 与 visibilitychange 回前台共用；过�
     const islN = $('[data-testid=island-nav]'); if (islN && S.islandMode === 'nav' && S.overlay !== 'island') islN.textContent = navIslandText(); // 只改文本节点
     const st = $('[data-nav-step]'); if (st) st.textContent = navState.plan.steps[pr.stepIdx]!.text;
     const rm = $('[data-nav-remain]'); if (rm) rm.textContent = fmtDistance(pr.remainM);
-    const bar = $('[data-nav-bar]'); if (bar) bar.style.width = Math.min(100, Math.max(0, (1 - pr.remainM / navState.plan.total) * 100)) + '%';
+    setBar($('[data-nav-bar]'), (1 - pr.remainM / navState.plan.total) * 100);
     $$('[data-nav-step-item]').forEach((el, i) => { const on = i === pr.stepIdx; el.classList.toggle('nav-cur', on); if (on) el.setAttribute('aria-current', 'step'); else el.removeAttribute('aria-current'); });
   }
   if (callMeta && callStartedAt) { S.callSec = Math.max(0, Math.floor((Date.now() - callStartedAt) / 1000));
@@ -1188,10 +1188,15 @@ function startLoops() {
   const canvas = $<HTMLCanvasElement>('#cam-canvas');
   if (canvas) {
     const ctx = canvas.getContext('2d')!; let t0 = performance.now(); let raf = 0; let dead = false;
+    let gradCache: { front: boolean; g: CanvasGradient } | null = null; let lastDraw = 0;
     const draw = (now: number) => {
-      if (dead) return; const t = (now - t0) / 1000;
+      if (dead) return;
+      if (document.hidden) { raf = window.setTimeout(() => draw(performance.now()), 500) as unknown as number; return; } // 隐藏不绘（录制计时走时间戳，不受影响）
+      if (document.documentElement.classList.contains('eco') && now - lastDraw < 66) { raf = requestAnimationFrame(draw); return; } // eco 限 ~15fps
+      lastDraw = now; const t = (now - t0) / 1000;
       ctx.save(); ctx.translate(260, 345); ctx.scale(camZoom * (camFront ? -1 : 1), camZoom); ctx.translate(-260, -345);
-      const g = ctx.createLinearGradient(0, 0, 0, 690); g.addColorStop(0, camFront ? '#fda4af' : '#7dd3fc'); g.addColorStop(.55, '#a5b4fc'); g.addColorStop(1, '#166534');
+      if (!gradCache || gradCache.front !== camFront) { const g = ctx.createLinearGradient(0, 0, 0, 690); g.addColorStop(0, camFront ? '#fda4af' : '#7dd3fc'); g.addColorStop(.55, '#a5b4fc'); g.addColorStop(1, '#166534'); gradCache = { front: camFront, g }; }
+      const g = gradCache.g;
       ctx.fillStyle = g; ctx.fillRect(0, 0, 520, 690);
       ctx.fillStyle = 'rgba(255,235,160,.95)'; ctx.beginPath(); ctx.arc(400 + Math.sin(t * .6) * 26, 130, 44, 0, 7); ctx.fill();
       ctx.fillStyle = 'rgba(20,60,40,.75)';
@@ -1252,6 +1257,7 @@ function requestIslandMode(mode: typeof S.islandMode) { // 滑切与模式按钮
 }
 let resetOpen = false; let resetTriggerSel = '';
 let seeking = false; let shuffleHist: number[] = []; // 随机历史只存内存；关随机/点队列行时清空
+let lastMusicPersist = 0;
 function shuffleNext(auto: boolean): boolean { // 返回是否继续播放
   const cand = TRACKS.map((_, i) => i).filter(i => i !== S.music.track && !shuffleHist.includes(i));
   if (cand.length) { shuffleHist.push(S.music.track); S.music.track = cand[Math.floor(Math.random() * cand.length)]!; S.music.pos = 0; return true; }
@@ -1394,12 +1400,13 @@ function bind() {
       if (!active) return; const mx = e.clientX - sx, my = e.clientY - sy;
       if (Math.abs(mx) < 8 || Math.abs(mx) <= Math.abs(my)) return;
       dx = Math.min(0, mx);
+      card.style.transition = 'none'; // 跟手期关过渡防拖慢，松手恢复走回弹
       card.style.transform = `translateX(${dx}px)`; card.style.opacity = String(Math.max(.35, 1 + dx / 220));
     });
     const end = () => {
       if (!active) return; active = false;
       if (dx < -72) removeNotif(card.dataset.notif!);
-      else { card.style.transform = ''; card.style.opacity = ''; }
+      else { card.style.transition = ''; card.style.transform = ''; card.style.opacity = ''; }
       dx = 0;
     };
     card.addEventListener('pointerup', end); card.addEventListener('pointercancel', end);
@@ -1495,8 +1502,15 @@ function bind() {
     const target = triggerSel ? $(triggerSel, root) : null;
     (target || $('[data-homebar]', root))?.focus();
   }
-  // glass spot follow
-  $$('.spot', root).forEach(el => el.addEventListener('pointermove', e => { const r = el.getBoundingClientRect(); el.style.setProperty('--mx', ((e.clientX - r.left) / r.width * 100) + '%'); el.style.setProperty('--my', ((e.clientY - r.top) / r.height * 100) + '%'); }));
+  // glass spot follow：仅 fine pointer、非 reduced/eco；rAF 合并写变量，rect 入场缓存（render 重建节点后自然失效）
+  if (!settings.reduced && !document.documentElement.classList.contains('eco') && matchMedia('(pointer:fine)').matches)
+    $$('.spot', root).forEach(el => { let rect: DOMRect | null = null, rafId = 0, lx = 0, ly = 0;
+      el.addEventListener('pointerenter', () => { rect = el.getBoundingClientRect(); });
+      el.addEventListener('pointerleave', () => { rect = null; if (rafId) cancelAnimationFrame(rafId); rafId = 0; });
+      el.addEventListener('pointermove', e => { lx = e.clientX; ly = e.clientY; if (rafId) return;
+        rafId = requestAnimationFrame(() => { rafId = 0; const r = rect ?? el.getBoundingClientRect();
+          el.style.setProperty('--mx', ((lx - r.left) / r.width * 100) + '%'); el.style.setProperty('--my', ((ly - r.top) / r.height * 100) + '%'); }); });
+    });
 }
 function unlock() { setLockCamera(false); S.unlocked = true; blip(settings.sound, 880); go('home'); toast('已解锁'); }
 function togglePlay() {
@@ -1642,7 +1656,7 @@ function bindApps(root: HTMLElement) {
     seeking = true; const v = Number(seekEl.value); const t = TRACKS[S.music.track]!;
     seekEl.setAttribute('aria-valuetext', `${fmtDur(v)} / ${fmtDur(t.dur)}`);
     const pos = $('[data-music-pos]'); if (pos) pos.textContent = fmtDur(v);
-    const bar = $('[data-music-bar]'); if (bar) bar.style.width = progressPct(v, t.dur) + '%';
+    setBar($('[data-music-bar]'), progressPct(v, t.dur));
   });
   seekEl?.addEventListener('change', () => {
     seeking = false; S.music.pos = Math.min(TRACKS[S.music.track]!.dur, Math.max(0, Number(seekEl.value)));
@@ -1780,7 +1794,7 @@ function bindApps(root: HTMLElement) {
     if (tab.hist.length > 50) tab.hist = tab.hist.slice(tab.hist.length - 50); // 上限 50 丢最旧
     tab.idx = tab.hist.length - 1; render();
     if (focusAddr) $<HTMLInputElement>('[data-b-url]')?.focus();
-    const bar = $('[data-b-load]'); if (bar) { bar.style.width = '18%'; later(260, () => { const b2 = $('[data-b-load]'); if (b2) b2.style.width = '100%'; }); }
+    const bar = $('[data-b-load]'); if (bar) { setBar(bar, 18); later(260, () => setBar($('[data-b-load]'), 100)); }
   };
   $('[data-b-go]', root)?.addEventListener('click', () => bGo($<HTMLInputElement>('[data-b-url]')!.value, true));
   $<HTMLInputElement>('[data-b-url]', root)?.addEventListener('keydown', e => {
@@ -2246,7 +2260,8 @@ export function init() {
   render();
   if (!store.persistent) later(400, () => toast('本地存储不可用，本次状态不会保留'));
   watchFps(eco => { document.documentElement.classList.toggle('eco', eco); toast(eco ? '已开启省电模式（低帧率）' : '帧率恢复，已退出省电模式'); }); // eco 只降玻璃模糊，不覆盖手动 reduced
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) tickOnce(); }); // 回前台立即按锚点追赶（只触发一次过期/播完）
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tickOnce(); else if (S.music.playing) persist(); }); // 回前台追赶；隐藏仅补写音乐节流窗口（无条件 persist 会覆盖外部写入的存储）
+  addEventListener('pagehide', () => { if (S.music.playing) persist(); });
   matchMedia('(prefers-reduced-motion: reduce)').addEventListener?.('change', e => { if (!settings.reducedManual) { settings.reduced = e.matches; render(); } });
   addEventListener('hashchange', () => {
     const r = parseRoute(location.hash);

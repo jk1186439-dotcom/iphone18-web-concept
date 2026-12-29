@@ -1,14 +1,15 @@
-*{box-sizing:border-box}html,body{margin:0;padding:0}body{-webkit-tap-highlight-color:transparent;overscroll-behavior:none;font-family:-apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;background:var(--page);color:var(--text);transition:background .4s,color .4s;overflow-x:hidden}
-button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;min-height:44px;min-width:44px}button:active{transform:scale(.98)}
+*{box-sizing:border-box}html,body{margin:0;padding:0}body{-webkit-tap-highlight-color:transparent;overscroll-behavior:none;font-family:-apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;background:var(--page);color:var(--text);transition:background calc(var(--dur)*1.25),color calc(var(--dur)*1.25);overflow-x:hidden}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;min-height:44px;min-width:44px;transition:transform calc(var(--dur)*.5) var(--spring)}button:active{transform:scale(.98)}
 :focus-visible{outline:3px solid var(--accent);outline-offset:2px;border-radius:10px}
 input,textarea{font:inherit;color:var(--text)}
 .ripple{position:absolute;width:14px;height:14px;border-radius:50%;background:rgba(255,255,255,.55);transform:translate(-50%,-50%);pointer-events:none;animation:rip .65s ease-out forwards}
 @keyframes rip{to{width:220px;height:220px;opacity:0}}
 .skeleton i{display:block;height:64px;border-radius:18px;margin:12px;background:linear-gradient(100deg,var(--surface2) 40%,var(--line) 50%,var(--surface2) 60%);background-size:200% 100%;animation:shim 1.2s infinite}
 @keyframes shim{to{background-position:-200% 0}}
-.toast{pointer-events:none;position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom,0px));transform:translate(-50%,20px);background:rgba(18,20,26,.92);color:#fff;padding:12px 18px;border-radius:999px;display:flex;gap:14px;align-items:center;opacity:0;z-index:200;transition:.3s var(--spring);max-width:92vw}
+.toast{pointer-events:none;position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom,0px));transform:translate(-50%,20px);background:rgba(18,20,26,.92);color:#fff;padding:12px 18px;border-radius:999px;display:flex;gap:14px;align-items:center;opacity:0;z-index:200;transition:transform calc(var(--dur)*.94) var(--spring),opacity calc(var(--dur)*.94) var(--spring);max-width:92vw}
 .toast.show{opacity:1;transform:translate(-50%,0)}.toast button{pointer-events:auto;color:#7dd3fc;min-height:32px;font-weight:700}
 html.reduced *,html.reduced *::before,html.reduced *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
 html.eco .glass{backdrop-filter:none!important}
+html.eco .bars i,html.eco .unlock-hint,html.eco .skeleton i,html.eco .particle{animation-play-state:paused} /* eco 停装饰无限动画；jiggle 编辑指示与唱片播放指示保留（唱片降速见 components） */
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media (forced-colors:active){.island,.homebar i,.switch{border:1px solid ButtonText}:focus-visible{outline:3px solid Highlight;outline-offset:2px}}

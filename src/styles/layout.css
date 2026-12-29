@@ -6,21 +6,21 @@
 .device::before,.device::after{content:"";position:absolute;right:-3px;width:3px;border-radius:3px;background:#444}
 .device::before{top:190px;height:92px}.device::after{top:300px;height:56px}
 .screen{position:relative;width:100%;height:100%;border-radius:46px;overflow:hidden;background:var(--surface);isolation:isolate}
-.wallpaper{position:absolute;inset:0;background:radial-gradient(120% 70% at 15% 0%,#7dd3fc 0%,transparent 55%),radial-gradient(110% 80% at 90% 22%,#f0abfc 0%,transparent 55%),radial-gradient(130% 90% at 50% 108%,#34d399 0%,transparent 58%),linear-gradient(165deg,#2563eb,#7c3aed 55%,#db2777);transition:transform .6s var(--ease)}
+.wallpaper{position:absolute;inset:0;background:radial-gradient(120% 70% at 15% 0%,#7dd3fc 0%,transparent 55%),radial-gradient(110% 80% at 90% 22%,#f0abfc 0%,transparent 55%),radial-gradient(130% 90% at 50% 108%,#34d399 0%,transparent 58%),linear-gradient(165deg,#2563eb,#7c3aed 55%,#db2777);transition:transform calc(var(--dur)*1.875) var(--ease)}
 html[data-theme=dark] .wallpaper,html[data-theme=oled] .wallpaper{filter:brightness(.62) saturate(1.1)}
 .panel{width:300px;border-radius:var(--radius);padding:20px}
 .panel h2{margin:0 0 6px;font-size:17px}.panel p{color:var(--muted);font-size:13px;line-height:1.6}
 .seg{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}.seg button{padding:8px 13px;border-radius:999px;background:var(--surface2);border:1px solid var(--line);font-size:13px}
 .seg button[aria-pressed=true]{background:var(--accent);color:#fff;border-color:transparent}
 .rowline{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px 0;border-top:1px solid var(--line);font-size:14px}
-.switch{width:52px;height:32px;min-width:52px;min-height:32px;border-radius:999px;background:#c7ccd6;position:relative;transition:.3s;flex:0 0 auto}
-.switch::after{content:"";position:absolute;top:3px;left:3px;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.25);transition:.3s var(--spring)}
+.switch{width:52px;height:32px;min-width:52px;min-height:32px;border-radius:999px;background:#c7ccd6;position:relative;transition:background-color calc(var(--dur)*.94);flex:0 0 auto}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.25);transition:transform calc(var(--dur)*.94) var(--spring)}
 .switch[aria-checked=true]{background:#30d158}.switch[aria-checked=true]::after{left:23px}
 .statusbar{position:absolute;top:0;left:0;right:0;height:52px;display:flex;justify-content:space-between;align-items:flex-end;padding:0 26px 4px;z-index:60;color:#fff;font-weight:700;font-size:14px;pointer-events:none}
 .statusbar.on-light{color:var(--text)}
 .statusbar .zones{position:absolute;inset:0;display:flex;pointer-events:auto}
 .statusbar .zones button{flex:1;min-height:52px}
-.island{position:absolute;top:11px;left:50%;transform:translateX(-50%);background:#000;color:#fff;border-radius:999px;z-index:70;display:flex;align-items:center;gap:8px;padding:0 14px;height:34px;min-width:112px;justify-content:center;font-size:12px;transition:width calc(var(--dur)*1.6) var(--spring),height calc(var(--dur)*1.6) var(--spring),border-radius calc(var(--dur)*1.6) var(--spring),padding calc(var(--dur)*1.6) var(--spring),background-color calc(var(--dur)*1.6) var(--spring),transform .2s var(--spring);cursor:pointer}
+.island{position:absolute;top:11px;left:50%;transform:translateX(-50%);background:#000;color:#fff;border-radius:999px;z-index:70;display:flex;align-items:center;gap:8px;padding:0 14px;height:34px;min-width:112px;justify-content:center;font-size:12px;transition:width calc(var(--dur)*1.6) var(--spring),height calc(var(--dur)*1.6) var(--spring),border-radius calc(var(--dur)*1.6) var(--spring),padding calc(var(--dur)*1.6) var(--spring),background-color calc(var(--dur)*1.6) var(--spring),transform calc(var(--dur)*.625) var(--spring);cursor:pointer}
 .island.expanded{width:82%;height:92px;border-radius:30px;align-items:center;justify-content:space-between;padding:14px 18px;font-size:14px}
 .island .disc{width:22px;height:22px;border-radius:50%;background:conic-gradient(#f472b6,#818cf8,#34d399,#f472b6);animation:spin 3s linear infinite;flex:0 0 auto}
 .bars{display:flex;gap:2px;align-items:flex-end;height:16px}.bars i{width:3px;background:#30d158;border-radius:2px;animation:wave .8s ease-in-out infinite}

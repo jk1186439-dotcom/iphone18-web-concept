@@ -4,7 +4,7 @@ import { parseRoute, routeHash } from '../../lib/router';
 import { createStorage, loadJSON, saveJSON } from '../../lib/storage';
 import { calc, fmt } from '../../lib/calc';
 import { swipeDir, longPressMs } from '../../lib/perf';
-import { progressPct } from '../../motion/progress';
+import { progressPct, barScale } from '../../motion/progress';
 import { normalizeWallet, defaultWallet, expiryStatus, fmtMoney, sortedCards } from '../../lib/wallet';
 import { normalizeStore, defaultStore, visibleApps, updatesList, compareVersion } from '../../lib/store';
 import { normalizeHealth, defaultHealth, ensureToday, weekStats, ringPct, fmtSleep, addDaysISO } from '../../lib/health';
@@ -296,5 +296,13 @@ describe('round18 state normalize', () => {
   });
   it('blipGain sqrt mapping, 0 silent', () => {
     expect(blipGain(0)).toBe(0); expect(blipGain(46)).toBeGreaterThan(0.6); expect(blipGain(46)).toBeLessThan(0.75); expect(blipGain(100)).toBe(1);
+  });
+});
+
+describe('round19 barScale', () => {
+  it('clamps 0..1 and tolerates NaN', () => {
+    expect(barScale(0)).toBe('scaleX(0)'); expect(barScale(50)).toBe('scaleX(0.5)');
+    expect(barScale(150)).toBe('scaleX(1)'); expect(barScale(-5)).toBe('scaleX(0)');
+    expect(barScale(NaN)).toBe('scaleX(0)');
   });
 });
