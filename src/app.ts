@@ -251,8 +251,10 @@ function persist() {
   saveJSON(store, 'phone18:lastRoute', location.hash);
   (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, unlocked: S.unlocked, lockCamera, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, cc: { ...S.cc }, gallery: { count: S.gallery.count, shots: S.gallery.shots, favs: [...S.gallery.favs], deleted: [...S.gallery.deleted] }, notifs: S.notifs.map(n=>n.id), unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta), maps: S.maps, nav: navState ? navState.plan.placeId : '', files: S.files.map(f => f.id), filesTrash: S.files.filter(f => f.trashed).length, health: { goal: S.health.goal, waterGoal: S.health.waterGoal, days: S.health.days.map(d => ({ ...d })) }, wallet: { cards: S.wallet.cards.map(c => c.id), defaultId: S.wallet.defaultId, txns: S.wallet.txns.length }, storeApp: { installed: { ...S.storeApp.installed }, wishlist: [...S.storeApp.wishlist], updates: updatesList(S.storeApp).map(a => a.id) } };
 }
+const THEME_COLORS: Record<Theme, string> = { light: '#eef2f7', dark: '#11141a', glass: '#dfe9f5', oled: '#000000' };
 function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLORS[settings.theme]); // 浏览器 UI 色跟随四主题
   document.documentElement.style.setProperty('--speed', String(settings.speed));
   document.documentElement.classList.toggle('reduced', settings.reduced);
 }
@@ -718,7 +720,7 @@ function appHTML(id: string): string {
       <input type="file" accept=".json,application/json" data-backup-file data-testid="backup-file" class="sr" aria-label="选择备份文件" tabindex="-1">
       <p class="muted">备份文件含本机全部模拟数据（备忘录、信息、邮件、健康、钱包尾号等），请妥善保管；导入会覆盖备份中包含的数据块。</p>
       <button class="primary" data-reset data-testid="reset-data">清空本地数据</button></div>
-      <div class="card"><b>关于</b><p class="muted">Phone 18 Concept 是非官方概念设计，不代表任何真实产品、规格或发布信息，与任何厂商无关联。图标与图片均为自制 / 代码生成。</p></div>
+      <div class="card"><b>关于</b><p class="muted">Phone 18 Concept 是非官方概念设计，不代表任何真实产品、规格或发布信息，与任何厂商无关联。图标与图片均为自制 / 代码生成。可添加到主屏幕作为应用打开，离线也能打开（数据仍只存本机浏览器）。</p></div>
       </div></div>`;
     case 'music': { const t = TRACKS[S.music.track]!; return `<div class="appview ${S.music.playing ? 'playing' : ''}" data-testid="app-music">${appHead('音乐')}<div class="scroll">
       <div class="disc-big"><i>🎵</i></div><div style="text-align:center"><b style="font-size:21px">${esc(t.title)}</b>

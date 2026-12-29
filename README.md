@@ -1,6 +1,6 @@
 # Phone 18 Concept · 概念网页模拟器
 
-一个纯前端、**非官方**、可交互的概念手机网页模拟器：锁屏、主屏、灵动岛、控制中心、通知中心、相机、相册、设置、音乐、天气、日历、计算器、备忘录、浏览器与多任务切换，全部真实可操作，数据只存浏览器 localStorage。
+一个纯前端、**非官方**、可交互的概念手机网页模拟器：锁屏、主屏、灵动岛、控制中心、通知中心与 18 款应用（信息、电话、邮件、时钟、地图、文件、健康、钱包、商店、相机、相册、设置、音乐、天气、日历、计算器、备忘录、浏览器）及多任务切换，全部真实可操作，数据只存浏览器 localStorage。
 
 > **非官方声明**：本项目是非官方概念设计，不代表 Apple 或任何厂商的真实产品、规格、价格与发布日期；不使用 Apple Logo、商标、官方图标/字体/壁纸/素材；不宣称与 Apple 有任何关联、授权或合作。界面中性标识为 “Phone 18 Concept / Concept Phone”。
 
@@ -17,6 +17,8 @@
 - 天气粒子与多城市、日历新建事件、计算器（含键盘与除零）、备忘录增删改撤销、浏览器 Mock 标签页
 - 多任务卡片堆叠、上滑关闭、点击恢复；手势条回主屏/多任务
 - 主题 light / dark / glass（液态玻璃）/ OLED，动效速度 0.5x/1x/1.5x，减少动态效果，音效开关，低帧自动 eco
+- 可安装 PWA（manifest + 自制图标，含 maskable / apple-touch-icon），service worker 离线壳：导航 network-first 防旧版粘滞、静态资源 cache-first，离线可打开；theme-color 跟随四主题
+- 设置页存储用量 + 备份导出/导入（白名单校验、原子回滚）；全部状态载入逐字段校验自愈，脏数据不崩页
 - hash 路由恢复状态（`#/lock`、`#/home`、`#/app/camera`、`#/control-center`，可带 `?theme=glass&speed=1.5`）
 
 ## 本地运行
@@ -44,7 +46,8 @@ src/
   shell/registry.ts 应用注册表（18 个应用元数据）
   styles/           tokens/base/layout/components/glass/motion
   motion/           动效库（弹簧/手势/涟漪/toast/骨架屏/进度）
-  lib/              storage/router/calc/audio/perf/a11y/image
+  lib/              storage/router/calc/audio/perf/a11y/image/state/backup/maps/files/health/wallet/store 等纯函数
+public/             manifest.webmanifest、sw.js 离线壳、自制 icons
   tests/unit|e2e    Vitest + Playwright
 ```
 

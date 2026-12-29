@@ -1730,3 +1730,55 @@ test('round21: import confirm/esc/invalid, overwrite + reload self-heal, proto i
   expect(after.weather).toContain('嘉兴');
   expect(after.polluted).toBeUndefined();
 });
+
+test('round22: manifest/icons/meta valid, theme-color follows theme', async ({ page }) => {
+  const m = await page.evaluate(async () => {
+    const r = await fetch('manifest.webmanifest'); const j = await r.json();
+    const dims = await Promise.all(j.icons.map(async (i: { src: string }) => {
+      const b = new DataView(await (await fetch(i.src)).arrayBuffer());
+      return [b.getUint32(16), b.getUint32(20)]; // PNG IHDR 宽高
+    }));
+    return { ok: r.ok, j, dims, theme: document.querySelector('meta[name="theme-color"]')?.getAttribute('content'),
+      apple: document.querySelector('link[rel="apple-touch-icon"]')?.getAttribute('href') };
+  });
+  expect(m.ok).toBe(true);
+  expect(m.j.display).toBe('standalone'); expect(m.j.start_url).toBe('./'); expect(m.j.scope).toBe('./');
+  expect(m.j.icons.map((i: { purpose: string }) => i.purpose)).toEqual(['any', 'any', 'maskable']);
+  expect(m.dims).toEqual([[192, 192], [512, 512], [512, 512]]);
+  expect(m.apple).toContain('apple-touch-icon.png'); expect(m.theme).toBe('#eef2f7');
+  await unlock(page); await openApp(page, 'settings');
+  await expect(page.getByTestId('app-settings')).toContainText('可添加到主屏幕');
+  await page.getByTestId('theme-oled').click();
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#000000');
+  await page.getByTestId('theme-light').click();
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#eef2f7');
+});
+
+test.describe('round22 SW', () => {
+  test.use({ serviceWorkers: 'allow' });
+  test('round22: SW registers, offline reload opens, localStorage intact', async ({ page, context }) => {
+    await page.evaluate(() => localStorage.setItem('phone18:offline-probe', '1'));
+    const active = await page.evaluate(async () => {
+      const reg = await navigator.serviceWorker.ready;
+      return Boolean(reg.active) && reg.scope.endsWith('/iphone18-web-concept/');
+    });
+    expect(active).toBe(true);
+    await page.reload(); // 受 SW 控制后再离线
+    await expect(page.getByTestId('lock-screen')).toBeVisible();
+    expect(await page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+    await context.setOffline(true);
+    try {
+      await page.reload();
+      await expect(page.getByTestId('lock-screen')).toBeVisible();
+      expect(await page.evaluate(() => localStorage.getItem('phone18:offline-probe'))).toBe('1');
+      await unlock(page); // 离线可交互
+    } finally {
+      await context.setOffline(false);
+      await page.evaluate(async () => { // 清理防污染后续用例
+        for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister();
+        for (const k of await caches.keys()) await caches.delete(k);
+        localStorage.removeItem('phone18:offline-probe');
+      });
+    }
+  });
+});
