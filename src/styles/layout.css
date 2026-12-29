@@ -6,7 +6,23 @@
 .device::before,.device::after{content:"";position:absolute;right:-3px;width:3px;border-radius:3px;background:#444}
 .device::before{top:190px;height:92px}.device::after{top:300px;height:56px}
 .screen{position:relative;width:100%;height:100%;border-radius:46px;overflow:hidden;background:var(--surface);isolation:isolate}
-.wallpaper{position:absolute;inset:0;background:radial-gradient(120% 70% at 15% 0%,#7dd3fc 0%,transparent 55%),radial-gradient(110% 80% at 90% 22%,#f0abfc 0%,transparent 55%),radial-gradient(130% 90% at 50% 108%,#34d399 0%,transparent 58%),linear-gradient(165deg,#2563eb,#7c3aed 55%,#db2777);transition:transform calc(var(--dur)*1.875) var(--ease)}
+/* 壁纸（round25）：6 张自制渐变，.wp-* 同供真实壁纸层与设置预览（预览原色无 scrim）；
+   真实层 ::after 按每壁纸 --scrim 强度压暗上下，保证白字（时钟/通知/图标名/状态栏）可读 */
+.wallpaper{position:absolute;inset:0;transition:transform calc(var(--dur)*1.875) var(--ease)}
+.wallpaper::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(5,8,18,var(--scrim,.22)) 0%,transparent 30%,transparent 62%,rgba(5,8,18,var(--scrim,.22)) 100%)}
+.wp-aurora{--scrim:.22;background:radial-gradient(120% 70% at 15% 0%,#7dd3fc 0%,transparent 55%),radial-gradient(110% 80% at 90% 22%,#f0abfc 0%,transparent 55%),radial-gradient(130% 90% at 50% 108%,#34d399 0%,transparent 58%),linear-gradient(165deg,#2563eb,#7c3aed 55%,#db2777)}
+.wp-sunset{--scrim:.3;background:radial-gradient(110% 65% at 50% 108%,#fbbf24 0%,transparent 55%),radial-gradient(90% 60% at 85% 0%,#fb7185 0%,transparent 55%),linear-gradient(170deg,#312e81,#9d174d 58%,#ea580c)}
+.wp-ocean{--scrim:.18;background:radial-gradient(110% 70% at 12% 0%,#22d3ee 0%,transparent 52%),radial-gradient(120% 85% at 92% 95%,#0ea5e9 0%,transparent 55%),linear-gradient(165deg,#082f49,#155e75 55%,#0f766e)}
+.wp-forest{--scrim:.2;background:radial-gradient(105% 65% at 18% 0%,#a3e635 0%,transparent 50%),radial-gradient(115% 80% at 90% 100%,#059669 0%,transparent 55%),linear-gradient(165deg,#052e16,#166534 58%,#0d9488)}
+.wp-dawn{--scrim:.42;background:radial-gradient(115% 70% at 50% 0%,#fde68a 0%,transparent 55%),radial-gradient(100% 70% at 95% 88%,#f9a8d4 0%,transparent 55%),linear-gradient(170deg,#d97706,#db2777 58%,#6d28d9)}
+.wp-graphite{--scrim:.14;background:radial-gradient(110% 70% at 15% 0%,#64748b 0%,transparent 52%),radial-gradient(120% 85% at 92% 100%,#334155 0%,transparent 55%),linear-gradient(165deg,#111827,#1f2937 58%,#374151)}
+.wp-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:10px 0 4px}
+.wp-opt{display:flex;flex-direction:column;gap:5px;align-items:center;font-size:12.5px;padding:0}
+.wp-thumb{position:relative;display:block;width:100%;height:64px;border-radius:14px;border:1px solid var(--line);overflow:hidden}
+.wp-opt[aria-pressed=true] .wp-thumb{outline:2.5px solid var(--accent);outline-offset:1.5px}
+.wp-opt[aria-pressed=true]{font-weight:700}
+.wp-check{position:absolute;top:5px;right:5px;width:20px;height:20px;border-radius:50%;background:#fff;color:#111827;font-style:normal;font-weight:800;font-size:12px;display:grid;place-items:center;box-shadow:0 1px 5px rgba(0,0,0,.45)}
+.wp-check[hidden]{display:none}
 html[data-theme=dark] .wallpaper,html[data-theme=oled] .wallpaper{filter:brightness(.62) saturate(1.1)}
 .panel{width:300px;border-radius:var(--radius);padding:20px}
 .panel h2{margin:0 0 6px;font-size:17px}.panel p{color:var(--muted);font-size:13px;line-height:1.6}

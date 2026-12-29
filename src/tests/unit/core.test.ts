@@ -274,16 +274,20 @@ describe('store', () => {
 import { normalizeSettings, normalizeCC, normalizeGallery, normalizeNotifs, blipGain, GALLERY_MAX } from '../../lib/state';
 describe('round18 state normalize', () => {
   it('settings/cc: non-object whole-table default, dirty field back to its own default, NaN not clamped', () => {
-    expect(normalizeSettings('x', false)).toEqual({ theme: 'light', speed: 1, reduced: false, reducedManual: false, sound: true });
+    expect(normalizeSettings('x', false)).toEqual({ theme: 'light', speed: 1, reduced: false, reducedManual: false, sound: true, wallpaper: 'aurora' });
     expect(normalizeSettings([], true).reduced).toBe(true);
     expect(normalizeSettings({ theme: 'neon', speed: 9, sound: 'yes', reduced: true }, false))
-      .toEqual({ theme: 'light', speed: 1, reduced: true, reducedManual: true, sound: true }); // 旧存储迁移保偏好
+      .toEqual({ theme: 'light', speed: 1, reduced: true, reducedManual: true, sound: true, wallpaper: 'aurora' }); // 旧存储迁移保偏好
     const cc = normalizeCC({ wifi: 'yes', bt: 0, flight: false, focus: 1, bright: 9999, vol: -5, flightSaved: { wifi: false, bt: false }, flightOverride: { wifi: true }, rec: true, timer: true });
     expect(cc).toMatchObject({ wifi: true, bt: true, focus: false, bright: 100, vol: 0, flightSaved: null, flightOverride: {}, rec: false, timer: false }); // flight=false 清残留
     expect(normalizeCC({ bright: NaN, vol: Infinity })).toMatchObject({ bright: 72, vol: 46 });
     expect(normalizeCC({ flight: true, flightSaved: { wifi: 'x', bt: false }, flightOverride: { wifi: false, bt: 'y' } }))
       .toMatchObject({ flightSaved: { wifi: true, bt: false }, flightOverride: { wifi: false } });
     expect(normalizeCC(null).wifi).toBe(true);
+    // round25 壁纸白名单：合法保留，脏值/旧备份缺字段回极光
+    expect(normalizeSettings({ wallpaper: 'dawn' }, false).wallpaper).toBe('dawn');
+    expect(normalizeSettings({ wallpaper: '__proto__' }, false).wallpaper).toBe('aurora');
+    expect(normalizeSettings({ theme: 'dark' }, false).wallpaper).toBe('aurora');
   });
   it('gallery cap + index lists + meta shape; notifs non-array empty, dup first, hue wrap', () => {
     const g = normalizeGallery({ count: 1e9, shots: 1e9, favs: [0, 0, -1, 9999, 'a'], deleted: 'x', meta: { 0: { zoom: 99, front: 1, mode: 'x' }, 9999: { zoom: 2 }, bad: {} } });

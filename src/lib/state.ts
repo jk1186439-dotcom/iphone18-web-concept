@@ -1,7 +1,9 @@
 // 早期状态（设置/控制中心/相册/通知）载入归一化：非对象整表回默认，字段脏值回该字段默认值/clamp。
 // 与后续各 App 的 normalize* 同一惯例：逐条/逐字段自愈，首次 render 的 persist 写回合法值。
 export type Theme = 'light' | 'dark' | 'glass' | 'oled';
-export interface Settings { theme: Theme; speed: number; reduced: boolean; reducedManual: boolean; sound: boolean }
+export type Wallpaper = 'aurora' | 'sunset' | 'ocean' | 'forest' | 'dawn' | 'graphite';
+export const WALLPAPER_IDS: Wallpaper[] = ['aurora', 'sunset', 'ocean', 'forest', 'dawn', 'graphite'];
+export interface Settings { theme: Theme; speed: number; reduced: boolean; reducedManual: boolean; sound: boolean; wallpaper: Wallpaper }
 export interface ControlCenter { wifi: boolean; bt: boolean; flight: boolean; focus: boolean; torch: boolean; timer: boolean; rec: boolean; bright: number; vol: number; flightSaved: null | { wifi: boolean; bt: boolean }; flightOverride: { wifi?: boolean; bt?: boolean } }
 export interface Gallery { count: number; favs: number[]; shots: number; deleted: number[]; meta: Record<number, { zoom: number; front: boolean; mode: string }> }
 export interface Notif { id: string; app: string; icon: string; hue: number; title: string; body: string; time: string }
@@ -12,7 +14,7 @@ const clampInt = (v: unknown, lo: number, hi: number, dflt: number) =>
   typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : dflt; // NaN/Infinity 回默认，clamp(NaN) 仍是 NaN
 
 export const defaultSettings = (systemReduced: boolean): Settings =>
-  ({ theme: 'light', speed: 1, reduced: systemReduced, reducedManual: false, sound: true });
+  ({ theme: 'light', speed: 1, reduced: systemReduced, reducedManual: false, sound: true, wallpaper: 'aurora' });
 export function normalizeSettings(raw: unknown, systemReduced: boolean): Settings {
   if (!isObj(raw)) return defaultSettings(systemReduced);
   const theme = (['light', 'dark', 'glass', 'oled'] as string[]).includes(raw.theme as string) ? raw.theme as Theme : 'light';
@@ -21,7 +23,9 @@ export function normalizeSettings(raw: unknown, systemReduced: boolean): Setting
   const reducedManual = typeof raw.reducedManual === 'boolean' ? raw.reducedManual
     : typeof raw.reduced === 'boolean' && raw.reduced !== systemReduced;
   const reduced = typeof raw.reduced !== 'boolean' || !reducedManual ? systemReduced : raw.reduced;
-  return { theme, speed, reduced, reducedManual, sound: boolOr(raw.sound, true) };
+  // wallpaper 白名单：旧备份/旧存储无此字段或脏值一律回默认极光，不崩不串类名
+  const wallpaper = (WALLPAPER_IDS as string[]).includes(raw.wallpaper as string) ? raw.wallpaper as Wallpaper : 'aurora';
+  return { theme, speed, reduced, reducedManual, sound: boolOr(raw.sound, true), wallpaper };
 }
 
 export const defaultCC = (): ControlCenter =>

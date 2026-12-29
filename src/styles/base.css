@@ -12,7 +12,7 @@ html.reduced *,html.reduced *::before,html.reduced *::after{animation-duration:.
 html.eco .glass{backdrop-filter:none!important}
 html.eco .bars i,html.eco .unlock-hint,html.eco .skeleton i,html.eco .particle{animation-play-state:paused} /* eco 停装饰无限动画；jiggle 编辑指示与唱片播放指示保留（唱片降速见 components） */
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
-@media (forced-colors:active){.island,.homebar i,.switch,.primary,.seg button[aria-pressed=true],.cc-tile[aria-pressed=true]{border:1px solid ButtonText}:focus-visible{outline:3px solid Highlight;outline-offset:2px}}
+@media (forced-colors:active){.island,.homebar i,.switch,.primary,.seg button[aria-pressed=true],.cc-tile[aria-pressed=true]{border:1px solid ButtonText}:focus-visible{outline:3px solid Highlight;outline-offset:2px}.wallpaper{display:none}.lock,.appicon,.statusbar{color:CanvasText;text-shadow:none}.wp-thumb{border:1px solid ButtonText}.wp-opt[aria-pressed=true] .wp-thumb{outline:2.5px solid Highlight}}
 
 @media (prefers-contrast:more){:focus-visible{outline-width:4px}}
 .scroll:focus-visible{outline:3px solid var(--accent);outline-offset:-3px} /* 键盘聚焦滚动区可见圈（内缩不被 screen 裁） */

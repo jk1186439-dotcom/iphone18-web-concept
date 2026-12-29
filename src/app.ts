@@ -3,7 +3,7 @@ import { createStorage, loadJSON, saveJSON } from './lib/storage';
 import { parseRoute, routeHash } from './lib/router';
 import { calc, fmt } from './lib/calc';
 import { blip, setBlipVolume } from './lib/audio';
-import { normalizeSettings, normalizeCC, normalizeGallery, normalizeNotifs, defaultCC, defaultGallery, GALLERY_MAX, type Theme, type Settings, type Notif } from './lib/state';
+import { normalizeSettings, normalizeCC, normalizeGallery, normalizeNotifs, defaultCC, defaultGallery, GALLERY_MAX, type Theme, type Settings, type Notif, type Wallpaper } from './lib/state';
 import { watchFps, swipeDir } from './lib/perf';
 import { grad } from './lib/image';
 import { uid } from './lib/hash';
@@ -254,6 +254,10 @@ function persist() {
   (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, unlocked: S.unlocked, lockCamera, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, cc: { ...S.cc }, gallery: { count: S.gallery.count, shots: S.gallery.shots, favs: [...S.gallery.favs], deleted: [...S.gallery.deleted] }, notifs: S.notifs.map(n=>n.id), unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta), maps: S.maps, nav: navState ? navState.plan.placeId : '', files: S.files.map(f => f.id), filesTrash: S.files.filter(f => f.trashed).length, health: { goal: S.health.goal, waterGoal: S.health.waterGoal, days: S.health.days.map(d => ({ ...d })) }, wallet: { cards: S.wallet.cards.map(c => c.id), defaultId: S.wallet.defaultId, txns: S.wallet.txns.length }, storeApp: { installed: { ...S.storeApp.installed }, wishlist: [...S.storeApp.wishlist], updates: updatesList(S.storeApp).map(a => a.id) } };
 }
 const THEME_COLORS: Record<Theme, string> = { light: '#eef2f7', dark: '#11141a', glass: '#dfe9f5', oled: '#000000' };
+const WALLPAPERS: { id: Wallpaper; name: string }[] = [
+  { id: 'aurora', name: '极光' }, { id: 'sunset', name: '落日' }, { id: 'ocean', name: '深海' },
+  { id: 'forest', name: '森林' }, { id: 'dawn', name: '晨曦' }, { id: 'graphite', name: '石墨' }];
+const wallpaperName = () => WALLPAPERS.find(w => w.id === settings.wallpaper)!.name;
 function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', THEME_COLORS[settings.theme]); // 浏览器 UI 色跟随四主题
@@ -310,7 +314,7 @@ function notifCard(n: Notif, clearable = false) {
   ${clearable ? `<button data-clear-notif="${n.id}" aria-label="清除通知 ${esc(n.title)}">✕</button>` : ''}</div>`;
 }
 function lockHTML() {
-  return `<div class="view"><div class="wallpaper" id="wall"></div><div class="lock" data-testid="lock-screen"><h1 class="sr">锁屏</h1>
+  return `<div class="view"><div class="wallpaper wp-${settings.wallpaper}" id="wall" data-testid="wallpaper"></div><div class="lock" data-testid="lock-screen"><h1 class="sr">锁屏</h1>
     <div style="font-size:21px" aria-hidden="true">${S.unlocked ? '🔓' : '🔒'}</div>
     <div class="date">${todayStr()}</div><div class="clock" data-testid="lock-clock">${nowTime()}</div>
     <div class="wx" data-testid="lock-weather">${getCity().icon} ${S.weather.city} ${fmtT(cityTempC())}°${S.weather.unit} · ${getCity().cond}</div>
@@ -351,7 +355,7 @@ function homeHTML() {
       return `<button class="appicon rise" style="animation-delay:${i * 35}ms" data-app="${a.id}" data-testid="app-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}${bd.n ? `，${bd.n} ${bd.unit}` : ''}`}">
       ${bd.n ? `<span class="badge pop" data-testid="${a.id}-badge">${badgeText(bd.n)}</span>` : ''}${tileFor(a)}<span>${a.name}</span></button>`; }).join('')}</div>`).join('');
   const dock = APPS.filter(a => a.dock);
-  return `<div class="view"><div class="wallpaper"></div><div class="home ${S.jiggle ? 'jiggle' : ''}" data-testid="home-screen"><h1 class="sr">主屏幕</h1>
+  return `<div class="view"><div class="wallpaper wp-${settings.wallpaper}" data-testid="wallpaper"></div><div class="home ${S.jiggle ? 'jiggle' : ''}" data-testid="home-screen"><h1 class="sr">主屏幕</h1>
     ${S.jiggle ? '<button class="jiggle-done glass" data-jiggle-done data-testid="jiggle-done">完成</button>' : ''}
     <div class="pages" id="pages">${pages}</div>
     <button class="searchpill glass" data-search>🔍 搜索</button>
@@ -770,7 +774,9 @@ function appHTML(id: string): string {
     }
     case 'settings': return `<div class="appview" data-testid="app-settings">${appHead('设置')}<div class="scroll">
       <div class="card spot"><b>外观主题</b><div class="seg">${(['light', 'dark', 'glass', 'oled'] as Theme[]).map(t => `<button data-theme="${t}" aria-pressed="${settings.theme === t}" data-testid="theme-${t}">${{ light: '浅色', dark: '深色', glass: '液态玻璃', oled: 'OLED' }[t]}</button>`).join('')}</div>
-      <b>动效速度</b><div class="seg">${[0.5, 1, 1.5].map(v => `<button data-speed="${v}" aria-pressed="${settings.speed === v}">${v}x</button>`).join('')}</div></div>
+      <b>动效速度</b><div class="seg">${[0.5, 1, 1.5].map(v => `<button data-speed="${v}" aria-pressed="${settings.speed === v}">${v}x</button>`).join('')}</div>
+      <b>壁纸</b><div class="wp-grid" role="group" aria-label="壁纸">${WALLPAPERS.map(w => { const sel = settings.wallpaper === w.id; return `<button class="wp-opt" data-wallpaper="${w.id}" data-testid="wallpaper-${w.id}" aria-pressed="${sel}" aria-label="壁纸：${w.name}${sel ? '，已选中' : ''}"><span class="wp-thumb wp-${w.id}" aria-hidden="true"><i class="wp-check" data-wp-check ${sel ? '' : 'hidden'}>✓</i></span><span>${w.name}</span></button>`; }).join('')}</div>
+      <p class="muted">锁屏与主屏共用，预览为原色，实际背景带可读性遮罩；随设置一并备份。</p></div>
       <div class="card">
       <div class="rowline"><span>减少动态效果</span><button class="switch" role="switch" aria-checked="${settings.reduced}" data-set-toggle="reduced" aria-label="减少动态效果"></button></div>
       <div class="rowline"><span>音效</span><button class="switch" role="switch" aria-checked="${settings.sound}" data-set-toggle="sound" aria-label="音效"></button></div>
@@ -1193,7 +1199,7 @@ function render() {
     <button class="homebar ${onLight ? 'on-light' : ''}" data-homebar data-testid="homebar" aria-label="手势条：点击回主屏，上滑多任务"><i></i></button>
   </div></div></div>
   <aside class="panel glass spot" aria-label="控制面板"><h2>控制台</h2>
-    <p>当前屏幕：<b data-testid="cur-screen">${S.screen === 'app' ? appById(S.app)?.name || S.app : S.screen}</b> · 主题 ${settings.theme} · 动效 ${settings.speed}x</p>
+    <p>当前屏幕：<b data-testid="cur-screen">${S.screen === 'app' ? appById(S.app)?.name || S.app : S.screen}</b> · 主题 ${settings.theme} · 动效 ${settings.speed}x · 壁纸 ${wallpaperName()}</p>
     <p>手势：锁屏上滑解锁 · 左上角下拉通知 · 右上角下拉控制中心 · 手势条上滑多任务 · 主屏左右滑切页 · 长按图标抖动。</p>
     <div class="rowline"><span>减少动态效果</span><button class="switch" role="switch" aria-checked="${settings.reduced}" data-set-toggle="reduced" aria-label="减少动态效果"></button></div>
     <div class="rowline"><span>音效</span><button class="switch" role="switch" aria-checked="${settings.sound}" data-set-toggle="sound" aria-label="音效"></button></div>
@@ -1382,6 +1388,14 @@ function bind() {
     if (!el.getAttribute('role')) { el.setAttribute('role', 'region'); el.setAttribute('aria-label', `${$('.apphead h1', root)?.textContent || '应用'}内容`); } });
   $$('[data-theme]', root).forEach(b => b.addEventListener('click', () => { settings.theme = b.dataset.theme as Theme; blip(settings.sound); render(); toast('主题已切换'); }));
   $$('[data-speed]', root).forEach(b => b.addEventListener('click', () => { settings.speed = Number(b.dataset.speed); render(); }));
+  $$('[data-wallpaper]', root).forEach(b => b.addEventListener('click', () => { // 不整页 render：原地更新选中态保焦点，壁纸在锁屏/主屏下次渲染即生效
+    const id = b.dataset.wallpaper as Wallpaper; if (id === settings.wallpaper) return;
+    settings.wallpaper = id; blip(settings.sound); persist();
+    $$('[data-wallpaper]', root).forEach(x => { const sel = x.dataset.wallpaper === id;
+      x.setAttribute('aria-pressed', String(sel));
+      x.setAttribute('aria-label', `壁纸：${WALLPAPERS.find(w => w.id === x.dataset.wallpaper)!.name}${sel ? '，已选中' : ''}`);
+      const chk = x.querySelector('[data-wp-check]') as HTMLElement | null; if (chk) chk.hidden = !sel; });
+    toast(`壁纸已切换为 ${wallpaperName()}`); }));
   $$('[data-set-toggle]', root).forEach(b => b.addEventListener('click', () => {
     const k = b.dataset.setToggle as 'reduced' | 'sound'; settings[k] = !settings[k]; if (k === 'reduced') settings.reducedManual = true; render();
     toast(k === 'reduced' ? (settings.reduced ? '已减少动态效果' : '动态效果已开启') : (settings.sound ? '音效已开启' : '音效已关闭'));
@@ -1676,7 +1690,7 @@ function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏�
   ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls', 'alarms', 'mail', 'maps', 'files', 'health', 'wallet', 'store'].forEach(k => store.remove('phone18:' + k));
   pendingReplies.forEach(h => clearTimeout(h)); pendingReplies.clear(); // reset 后旧回复不复活
   installing.forEach(j => clearInterval(j.handle)); installing.clear(); storeBatch = null; S.storeApp = defaultStore(); storeTab = 'today'; storeCat = '全部'; storeQuery = ''; storeOpen = ''; S.health = defaultHealth(localISO(new Date())); heartDraft = ''; heartErr = false; S.wallet = defaultWallet(localISO(new Date())); walletOpen = ''; walletForm = false; walletDraft = freshWalletDraft(); walletErr = ''; lastWalletActAt = 0; S.threads = defaultThreads(); S.mails = defaultMails(); S.maps = { favs: [], recents: [] }; S.files = defaultFiles(); fileCat = 'all'; fileQuery = ''; fileSort = 'recent'; fileOpen = ''; fileDraft = null; lastFileCreateAt = 0; pendingFileFocus = false; navState = null; mapQuery = ''; mapCat = '全部'; mapSel = 'park'; mapMode = 'walk'; mailFolder = 'inbox'; mailOpen = ''; mailCompose = false; mailDraft = { to: '', subject: '', body: '' }; mailQuery = ''; lastMailSendAt = 0; S.calls = []; S.alarms = [{ id: 'a1', time: '07:30', label: '起床', enabled: true, lastFired: '' }]; sw = { status: 'idle', startedAt: 0, accumMs: 0, laps: [] }; alarmDraft = { time: '', label: '' }; stopTimer(); msgThread = ''; msgDraft = ''; dialNumber = ''; callMeta = null;
-  Object.assign(settings, { theme: 'light', speed: 1, reduced: systemReduced(), reducedManual: false, sound: true });
+  Object.assign(settings, { theme: 'light', speed: 1, reduced: systemReduced(), reducedManual: false, sound: true, wallpaper: 'aurora' });
   S.notifs = defaultNotifs(); S.notes = defaultNotes();
   S.gallery = defaultGallery(); galView = -1; galZoom = 1; galSel.clear(); galSelect = false;
   S.events = [{ id: 'e1', date: localISO(new Date()), title: '设计评审 15:00' }]; calMonth = new Date(); calSel = localISO(new Date());

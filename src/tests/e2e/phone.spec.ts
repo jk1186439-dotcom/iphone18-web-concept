@@ -1893,3 +1893,40 @@ test('round24 widgets: page2 health/music, long-press no jiggle, jiggle click ex
   await expect(page.getByTestId('widget-health')).toBeHidden();
   await expect(page.getByTestId('app-clock')).toBeVisible();
 });
+
+test('round25 wallpaper: pick in settings applies to home+lock, pressed/check/focus, persists', async ({ page }) => {
+  await unlock(page);
+  await expect(page.getByTestId('wallpaper')).toHaveClass(/wp-aurora/); // 默认极光与旧版一致
+  await openApp(page, 'settings');
+  const dawn = page.getByTestId('wallpaper-dawn');
+  await expect(page.getByTestId('wallpaper-aurora')).toHaveAttribute('aria-pressed', 'true');
+  await dawn.click();
+  await expect(dawn).toHaveAttribute('aria-pressed', 'true');
+  await expect(dawn).toHaveAttribute('aria-label', '壁纸：晨曦，已选中');
+  await expect(dawn.locator('[data-wp-check]')).toBeVisible();
+  await expect(page.getByTestId('wallpaper-aurora')).toHaveAttribute('aria-pressed', 'false');
+  await expect(dawn).toBeFocused(); // 不整页 render，焦点不丢
+  await page.getByTestId('homebar').click();
+  await expect(page.getByTestId('wallpaper')).toHaveClass(/wp-dawn/);
+  await page.locator('[data-go-lock]').click();
+  await expect(page.getByTestId('lock-screen')).toBeVisible();
+  await expect(page.getByTestId('wallpaper')).toHaveClass(/wp-dawn/); // 锁屏主屏共用
+  await page.reload();
+  await expect(page.getByTestId('wallpaper')).toHaveClass(/wp-dawn/); // 持久化
+});
+
+test('round25 wallpaper: dirty stored value heals to aurora, hard reset returns aurora', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('phone18:settings', JSON.stringify({ theme: 'dark', wallpaper: 'evil-class' })));
+  await page.reload();
+  await expect(page.getByTestId('lock-screen')).toBeVisible();
+  await expect(page.getByTestId('wallpaper')).toHaveClass(/wp-aurora/);
+  const healed = await page.evaluate(() => JSON.parse(localStorage.getItem('phone18:settings')!).wallpaper);
+  expect(healed).toBe('aurora'); // 自愈写回
+  await unlock(page); await openApp(page, 'settings');
+  await page.getByTestId('wallpaper-ocean').click();
+  await expect(page.getByTestId('wallpaper-ocean')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('reset-data').click();
+  await page.locator('[data-confirm-reset]').click();
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  await expect(page.getByTestId('wallpaper')).toHaveClass(/wp-aurora/);
+});
