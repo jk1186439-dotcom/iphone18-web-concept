@@ -1978,3 +1978,44 @@ test('round26 notifs: locked center tap does not deep-link/consume, unknown app 
   const focusInSheet = await page.evaluate(() => !!document.activeElement?.closest('[data-testid="notification-center"]'));
   expect(focusInSheet).toBe(true);
 });
+
+test('round27 shortcuts: locked guard, ctrl+K search focus+esc restore, input guard', async ({ page }) => {
+  await page.keyboard.press('Control+k'); // 锁屏不触发，不绕过解锁
+  await expect(page.getByTestId('search-sheet')).toHaveCount(0);
+  await page.keyboard.press('Control+Shift+H');
+  await expect(page.getByTestId('lock-screen')).toBeVisible();
+  await unlock(page);
+  await expect(page.locator('[data-search]')).toHaveAttribute('aria-keyshortcuts', 'Control+K Meta+K');
+  await page.locator('[data-search]').focus();
+  await page.keyboard.press('Control+k');
+  await expect(page.getByTestId('search-sheet')).toBeVisible();
+  await expect(page.locator('[data-search-input]')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('search-sheet')).toHaveCount(0);
+  await expect(page.locator('[data-search]')).toBeFocused(); // 焦点恢复触发元素
+  // 输入框聚焦时不触发
+  await openApp(page, 'notes');
+  const noteSearch = page.locator('[data-note-search], input[placeholder*="搜索"]').first();
+  if (await noteSearch.count()) { await noteSearch.focus(); await page.keyboard.press('Control+k');
+    await expect(page.getByTestId('search-sheet')).toHaveCount(0); }
+});
+
+test('round27 shortcuts: ctrl+shift+H home+focus, overlay priority, guide', async ({ page }) => {
+  await unlock(page);
+  await expect(page.locator('[data-go-home]')).toHaveAttribute('aria-keyshortcuts', 'Control+Shift+H Meta+Shift+H');
+  await expect(page.getByTestId('kbd-hint')).toContainText(/Ctrl\+K|⌘K/);
+  await openApp(page, 'settings');
+  await expect(page.getByTestId('kbd-guide')).toContainText(/Ctrl\+K|⌘K/);
+  await page.keyboard.press('Control+Shift+H');
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  await expect(page.locator('[data-search]')).toBeFocused();
+  // 浮层打开时快捷键不触发（浮层优先，Esc 先关）
+  await page.locator('[data-zone="control"]').click();
+  await expect(page.getByTestId('control-center')).toBeVisible();
+  await page.keyboard.press('Control+Shift+H');
+  await expect(page.getByTestId('control-center')).toBeVisible();
+  await page.keyboard.press('Control+k');
+  await expect(page.getByTestId('search-sheet')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('control-center')).toHaveCount(0);
+});

@@ -401,3 +401,31 @@ describe('round26 notif grouping', () => {
     expect(notifAppId('__proto__', APPS)).toBe('');
   });
 });
+
+import { shortcutAction, isMacPlatform, shortcutLabels } from '../../lib/shortcuts';
+describe('round27 shortcuts', () => {
+  const ev = (o: object = {}) => ({ key: 'k', ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, repeat: false, isComposing: false, ...o });
+  const ctx = (o: object = {}) => ({ unlocked: true, hasModal: false, hasOverlay: false, activeIsInput: false, ...o });
+  it('ctrl/cmd+K search, +shift+H home, exact modifiers', () => {
+    expect(shortcutAction(ev(), ctx())).toBe('search');
+    expect(shortcutAction(ev({ ctrlKey: false, metaKey: true, key: 'K' }), ctx())).toBe('search');
+    expect(shortcutAction(ev({ key: 'H', shiftKey: true }), ctx())).toBe('home');
+    expect(shortcutAction(ev({ key: 'h' }), ctx())).toBeNull(); // 无 shift 不回主屏
+    expect(shortcutAction(ev({ shiftKey: true }), ctx())).toBeNull(); // shift+K 不搜
+    expect(shortcutAction(ev({ key: 'l', shiftKey: true }), ctx())).toBeNull(); // 砍 L：无锁屏快捷键
+    expect(shortcutAction(ev({ altKey: true }), ctx())).toBeNull(); // AltGr 叠加不拦
+    expect(shortcutAction(ev({ metaKey: true }), ctx())).toBeNull(); // 双主修饰不拦
+    expect(shortcutAction(ev({ ctrlKey: false }), ctx())).toBeNull();
+  });
+  it('guards: locked/modal/overlay/input/repeat/IME', () => {
+    expect(shortcutAction(ev(), ctx({ unlocked: false }))).toBeNull();
+    expect(shortcutAction(ev(), ctx({ hasModal: true }))).toBeNull();
+    expect(shortcutAction(ev(), ctx({ hasOverlay: true }))).toBeNull();
+    expect(shortcutAction(ev(), ctx({ activeIsInput: true }))).toBeNull();
+    expect(shortcutAction(ev({ repeat: true }), ctx())).toBeNull();
+    expect(shortcutAction(ev({ isComposing: true }), ctx())).toBeNull();
+    expect(shortcutAction(ev({ keyCode: 229 }), ctx())).toBeNull();
+    expect(isMacPlatform('MacIntel')).toBe(true); expect(isMacPlatform('Win32')).toBe(false);
+    expect(shortcutLabels(true).search).toBe('⌘K'); expect(shortcutLabels(false).home).toBe('Ctrl+Shift+H');
+  });
+});

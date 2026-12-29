@@ -19,6 +19,8 @@
 - 主题 light / dark / glass（液态玻璃）/ OLED，动效速度 0.5x/1x/1.5x，减少动态效果，音效开关，低帧自动 eco
 - 可安装 PWA（manifest + 自制图标，含 maskable / apple-touch-icon），service worker 离线壳：导航 network-first 防旧版粘滞、静态资源 cache-first，离线可打开；theme-color 跟随四主题
 - 设置页存储用量 + 备份导出/导入（白名单校验、原子回滚）；全部状态载入逐字段校验自愈，脏数据不崩页
+- 键盘快捷键：Ctrl/⌘+K 全局搜索、Ctrl/⌘+Shift+H 回主屏、Esc 返回（锁屏/浮层/输入框不触发，设置页有指南）
+- 主屏小组件（天气/日历/健康/音乐）、6 张壁纸、通知分组点按深链、全局内容搜索
 - hash 路由恢复状态（`#/lock`、`#/home`、`#/app/camera`、`#/control-center`，可带 `?theme=glass&speed=1.5`）
 
 ## 本地运行
@@ -46,7 +48,7 @@ src/
   shell/registry.ts 应用注册表（18 个应用元数据）
   styles/           tokens/base/layout/components/glass/motion
   motion/           动效库（弹簧/手势/涟漪/toast/骨架屏/进度）
-  lib/              storage/router/calc/audio/perf/a11y/image/state/backup/maps/files/health/wallet/store 等纯函数
+  lib/              storage/router/calc/audio/perf/a11y/image/state/backup/maps/files/health/wallet/store/search/widgets/notifs/shortcuts 等纯函数
 public/             manifest.webmanifest、sw.js 离线壳、自制 icons
   tests/unit|e2e    Vitest + Playwright
 ```

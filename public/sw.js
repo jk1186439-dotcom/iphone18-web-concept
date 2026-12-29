@@ -1,7 +1,7 @@
 /* Phone 18 Concept 离线壳：导航 network-first（防旧版粘滞），同源静态 cache-first。
    改缓存逻辑/清单时 bump VERSION 触发 SW 更新；activate 保留上一版缓存，
    避免仍停留在旧页面的 hashed chunk 被清掉 404。不 skipWaiting：新版下次打开接管，不打断当前模拟。 */
-const VERSION = 26;
+const VERSION = 27;
 const CACHE = `phone18-v${VERSION}`;
 const SHELL = ['./', './index.html', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png', './icons/apple-touch-icon.png'];

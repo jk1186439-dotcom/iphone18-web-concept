@@ -22,6 +22,7 @@ import { buildBackup, serializeBackup, parseBackup, backupUsage, backupFileName,
 import { searchEntries, type SearchEntry, type SearchHit } from './lib/search';
 import { pickNextEvent, eventWhen } from './lib/widgets';
 import { groupNotifs, notifAppId } from './lib/notifs';
+import { shortcutAction, isMacPlatform, shortcutLabels } from './lib/shortcuts';
 
 interface Note { id: string; title: string; body: string; updated: string; updatedAt: number }
 interface CalEvent { id: string; date: string; title: string }
@@ -33,6 +34,8 @@ type MailFolder = 'inbox' | 'archived' | 'sent' | 'outbox';
 interface Mail { id: string; from: string; subject: string; body: string; at: number; read: boolean; starred: boolean; folder: MailFolder }
 
 const store = createStorage();
+const IS_MAC = isMacPlatform((navigator as any).userAgentData?.platform || navigator.platform || '');
+const KBD = shortcutLabels(IS_MAC);
 const systemReduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const settings: Settings = normalizeSettings(loadJSON<unknown>(store, 'phone18:settings', null), systemReduced());
 const defaultNotifs = (): Notif[] => [
@@ -366,7 +369,7 @@ function homeHTML() {
   return `<div class="view"><div class="wallpaper wp-${settings.wallpaper}" data-testid="wallpaper"></div><div class="home ${S.jiggle ? 'jiggle' : ''}" data-testid="home-screen"><h1 class="sr">主屏幕</h1>
     ${S.jiggle ? '<button class="jiggle-done glass" data-jiggle-done data-testid="jiggle-done">完成</button>' : ''}
     <div class="pages" id="pages">${pages}</div>
-    <button class="searchpill glass" data-search>🔍 搜索</button>
+    <button class="searchpill glass" data-search aria-keyshortcuts="Control+K Meta+K" aria-label="搜索（快捷键 ${KBD.search}）">🔍 搜索</button>
     <div class="dots" role="group" aria-label="主屏页面">${[0, 1].map(p => `<button data-home-page="${p}" aria-label="第 ${p + 1} 页" ${p === S.homePage ? 'aria-current="page"' : ''}><i class="${p === S.homePage ? 'on' : ''}"></i></button>`).join('')}</div>
     <div class="dock glass">${dock.map(a => { const bd = badgeFor(a.id);
       return `<button class="appicon" data-app="${a.id}" data-testid="dock-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}${bd.n ? `，${bd.n} ${bd.unit}` : ''}`}">${bd.n ? `<span class="badge pop">${badgeText(bd.n)}</span>` : ''}${tileFor(a)}</button>`; }).join('')}</div>
@@ -806,6 +809,7 @@ function appHTML(id: string): string {
       <input type="file" accept=".json,application/json" data-backup-file data-testid="backup-file" class="sr" aria-label="选择备份文件" tabindex="-1">
       <p class="muted">备份文件含本机全部模拟数据（备忘录、信息、邮件、健康、钱包尾号等），请妥善保管；导入会覆盖备份中包含的数据块。</p>
       <button class="primary" data-reset data-testid="reset-data">清空本地数据</button></div>
+      <div class="card" data-testid="kbd-guide"><b>键盘快捷键</b><p class="muted">${KBD.search} 打开全局搜索 · ${KBD.home} 回主屏 · Esc 关闭浮层/返回上一级。锁屏、弹窗/浮层打开或在输入框打字时不触发；主屏左右方向键切页。</p></div>
       <div class="card"><b>关于</b><p class="muted">Phone 18 Concept 是非官方概念设计，不代表任何真实产品、规格或发布信息，与任何厂商无关联。图标与图片均为自制 / 代码生成。可添加到主屏幕作为应用打开，离线也能打开（数据仍只存本机浏览器）。</p></div>
       </div></div>`;
     case 'music': { const t = TRACKS[S.music.track]!; return `<div class="appview ${S.music.playing ? 'playing' : ''}" data-testid="app-music">${appHead('音乐')}<div class="scroll">
@@ -1216,8 +1220,8 @@ function render() {
     <div class="rowline"><span>音效</span><button class="switch" role="switch" aria-checked="${settings.sound}" data-set-toggle="sound" aria-label="音效"></button></div>
     <b style="display:block;margin-top:12px">动效速度</b>
     <div class="seg">${[0.5, 1, 1.5].map(v => `<button data-speed="${v}" aria-pressed="${settings.speed === v}">${v}x</button>`).join('')}</div>
-    <div class="seg"><button data-go-lock>🔒 锁屏</button><button data-go-home>🏠 主屏</button><button data-open-switcher>🗂 多任务</button></div>
-    <p class="kbd-hint">非官方概念：不代表任何真实产品，与任何厂商无关联。数据仅存本机。</p></aside></main>`;
+    <div class="seg"><button data-go-lock>🔒 锁屏</button><button data-go-home aria-keyshortcuts="Control+Shift+H Meta+Shift+H">🏠 主屏</button><button data-open-switcher>🗂 多任务</button></div>
+    <p class="kbd-hint" data-testid="kbd-hint">快捷键：${KBD.search} 搜索 · ${KBD.home} 主屏 · Esc 返回。非官方概念：不代表任何真实产品，与任何厂商无关联。数据仅存本机。</p></aside></main>`;
   bind(); startLoops(); persist();
   if (S.islandMode !== lastRenderedMode) { const first = lastRenderedMode === ''; lastRenderedMode = S.islandMode; if (!first) announce('mode:' + S.islandMode, MODE_NAMES[S.islandMode]!); }
   if (pendingToast) { const m = pendingToast; pendingToast = ''; toast(m); }
@@ -2499,6 +2503,13 @@ export function init() {
   addEventListener('keydown', e => { // 单一分发：重置弹窗 > 浮层 > 相册查看器 > 主屏
     if (resetOpen) { if (e.key === 'Escape') closeResetDialog(); return; }
     if (pendingImport) { if (e.key === 'Escape') closeImportDialog(); return; } // 导入确认 Esc=取消，不写不刷新
+    { const aeK = document.activeElement as HTMLElement | null;
+      const act = shortcutAction(e, { unlocked: S.unlocked, hasModal: resetOpen || !!pendingImport, hasOverlay: !!S.overlay,
+        activeIsInput: !!aeK && (aeK.tagName === 'INPUT' || aeK.tagName === 'TEXTAREA' || aeK.isContentEditable) });
+      if (act) { e.preventDefault(); // 只拦明确目标组合，防浏览器地址栏搜索/历史页抢键
+        if (act === 'search') { S.jiggle = false; setOverlay('search'); later(60, () => $<HTMLInputElement>('[data-search-input]')?.focus()); }
+        else { go('home'); $('[data-search]')?.focus(); } // 焦点落搜索 pill，不落 body
+        return; } }
     if (S.overlay) { if (e.key === 'Escape') setOverlay(''); return; }
     if (e.key === 'Escape' && S.screen === 'app' && S.app === 'messages' && msgThread) { // 输入框聚焦也回列表，草稿保留
       const backId = msgThread; msgThread = ''; render(); $(`[data-msg-thread="${backId}"]`)?.focus(); return; }
