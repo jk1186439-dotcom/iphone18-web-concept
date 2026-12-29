@@ -93,6 +93,9 @@ const S = {
   storeApp: loadJSON<unknown>(store, 'phone18:store', null) as StoreState,
   timerSec: 300, callSec: 0,
 };
+let lockCamera = false; // 锁屏相机会话：未解锁进相机，退出回锁屏；sessionStorage 仅防刷新绕过，不进长期持久化
+try { lockCamera = sessionStorage.getItem('phone18:lockCamera') === '1'; } catch { /* 存储不可用则仅内存 */ }
+function setLockCamera(v: boolean) { lockCamera = v; try { if (v) sessionStorage.setItem('phone18:lockCamera', '1'); else sessionStorage.removeItem('phone18:lockCamera'); } catch { /* 同上 */ } }
 const TRACKS = [
   { title: '湖面微光', artist: '概念乐队', dur: 214, lyric: '♪ 湖面微光，把清晨折成信 ♪' },
   { title: '玻璃城市', artist: 'Neon Parade', dur: 187, lyric: '♪ 玻璃城市，霓虹在雨里呼吸 ♪' },
@@ -252,7 +255,7 @@ function persist() {
   saveJSON(store, 'phone18:music', S.music); saveJSON(store, 'phone18:recent', S.recent); saveJSON(store, 'phone18:weather', S.weather);
   saveJSON(store, 'phone18:messages', S.threads); saveJSON(store, 'phone18:calls', S.calls); saveJSON(store, 'phone18:alarms', S.alarms); saveJSON(store, 'phone18:mail', S.mails); saveJSON(store, 'phone18:maps', S.maps); saveJSON(store, 'phone18:files', S.files); saveJSON(store, 'phone18:health', S.health); saveJSON(store, 'phone18:wallet', S.wallet); saveJSON(store, 'phone18:store', S.storeApp);
   saveJSON(store, 'phone18:lastRoute', location.hash);
-  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta), maps: S.maps, nav: navState ? navState.plan.placeId : '', files: S.files.map(f => f.id), filesTrash: S.files.filter(f => f.trashed).length, health: { goal: S.health.goal, waterGoal: S.health.waterGoal, days: S.health.days.map(d => ({ ...d })) }, wallet: { cards: S.wallet.cards.map(c => c.id), defaultId: S.wallet.defaultId, txns: S.wallet.txns.length }, storeApp: { installed: { ...S.storeApp.installed }, wishlist: [...S.storeApp.wishlist], updates: updatesList(S.storeApp).map(a => a.id) } };
+  (window as unknown as Record<string, unknown>).__PHONE_STATE__ = { screen: S.screen, app: S.app, overlay: S.overlay, settings, notifCount: S.notifs.length, unlocked: S.unlocked, lockCamera, galleryCount: galVisible().length, music: S.music, recent: S.recent, weather: S.weather, events: S.events, notes: S.notes.map(n => n.id), calc: { cur: calcState.cur, error: calcState.error, hist: calcState.hist.length }, browser: { tab: browserTab, tabs: browserTabs.map(t => ({ hist: [...t.hist], idx: t.idx })) }, unread: unreadTotal(), mailUnread: mailUnread(), mails: S.mails.map(m => m.id), threads: S.threads.map(t => t.id), calls: S.calls.length, inCall: Boolean(callMeta), maps: S.maps, nav: navState ? navState.plan.placeId : '', files: S.files.map(f => f.id), filesTrash: S.files.filter(f => f.trashed).length, health: { goal: S.health.goal, waterGoal: S.health.waterGoal, days: S.health.days.map(d => ({ ...d })) }, wallet: { cards: S.wallet.cards.map(c => c.id), defaultId: S.wallet.defaultId, txns: S.wallet.txns.length }, storeApp: { installed: { ...S.storeApp.installed }, wishlist: [...S.storeApp.wishlist], updates: updatesList(S.storeApp).map(a => a.id) } };
 }
 function applySettings() {
   document.documentElement.dataset.theme = settings.theme;
@@ -260,16 +263,20 @@ function applySettings() {
   document.documentElement.classList.toggle('reduced', settings.reduced);
 }
 function go(screen: string, app = '') {
+  if (lockCamera && !(screen === 'app' && app === 'camera')) { setLockCamera(false); screen = 'lock'; app = ''; } // 锁屏相机任何出口回锁屏，单点拦截
   S.jiggle = false;
   S.screen = screen; S.app = app; S.overlay = '';
-  if (screen !== 'lock') S.unlocked = true;
+  if (screen !== 'lock' && !lockCamera) S.unlocked = true; // 锁屏相机会话保持未解锁
   if (app && !S.recent.includes(app)) S.recent.unshift(app);
   if (app) { S.recent = [app, ...S.recent.filter(x => x !== app)].slice(0, 6); }
   const h = routeHash({ screen, app, params: {} });
   if (location.hash !== h) history.pushState(null, '', h);
   render(); persist();
 }
-function openApp(id: string) { blip(settings.sound, 720); go('app', id); }
+function openApp(id: string) { // 未解锁单点守卫：仅相机可进（锁屏相机），其余入口（控制中心音乐/多任务恢复等）拒绝不绕过解锁
+  if (!S.unlocked) { if (id === 'camera') setLockCamera(true); else { S.overlay = ''; render(); toast('请先解锁'); return; } }
+  blip(settings.sound, 720); go('app', id);
+}
 function islandLabel() {
   const t = TRACKS[S.music.track]!;
   switch (S.islandMode) {
@@ -282,6 +289,19 @@ function islandLabel() {
   }
 }
 const tile = (hue: number, icon: string) => `<span class="tile" style="background:linear-gradient(145deg,hsl(${hue} 85% 62%),hsl(${hue + 40} 80% 45%))">${icon}</span>`;
+function badgeFor(id: string): { n: number; unit: string } { // 角标单点：主屏/dock/搜索行显示与 aria-label 同源，显示封顶 99+、label 用真实数
+  if (id === 'messages') return { n: unreadTotal(), unit: '条未读' };
+  if (id === 'mail') return { n: mailUnread(), unit: '封未读' };
+  if (id === 'store') return { n: updatesList(S.storeApp).length, unit: '个可更新' };
+  return { n: 0, unit: '' };
+}
+const badgeText = (n: number) => (n > 99 ? '99+' : String(n));
+function tileFor(a: { id: string; hue: number; icon: string }) { // 动态图标：日历显星期+日期、时钟显当前时间（tick 只改文本节点）；内容 aria-hidden，按钮 label 已有应用名
+  const d = new Date();
+  if (a.id === 'calendar') return `<span class="tile cal-tile" aria-hidden="true" style="background:linear-gradient(145deg,hsl(${a.hue} 85% 62%),hsl(${a.hue + 40} 80% 45%))"><small>${'周' + '日一二三四五六'[d.getDay()]}</small><b>${d.getDate()}</b></span>`;
+  if (a.id === 'clock') return `<span class="tile clock-tile" aria-hidden="true" data-tile-clock style="background:linear-gradient(145deg,hsl(${a.hue} 85% 62%),hsl(${a.hue + 40} 80% 45%))">${nowTime()}</span>`;
+  return tile(a.hue, a.icon);
+}
 
 function notifInner(n: Notif) {
   return `<span class="ic" style="background:linear-gradient(145deg,hsl(${n.hue} 85% 60%),hsl(${n.hue + 40} 80% 45%))">${n.icon}</span>
@@ -296,29 +316,32 @@ function lockHTML() {
     <div style="font-size:21px" aria-hidden="true">${S.unlocked ? '🔓' : '🔒'}</div>
     <div class="date">${todayStr()}</div><div class="clock" data-testid="lock-clock">${nowTime()}</div>
     <div class="wx" data-testid="lock-weather">${getCity().icon} ${S.weather.city} ${fmtT(cityTempC())}°${S.weather.unit} · ${getCity().cond}</div>
-    <div data-testid="lock-notifs">${S.cc.focus ? `<button class="notif glass rise" data-open-notifs data-testid="focus-summary" aria-label="专注模式，${S.notifs.length} 条通知已静默，打开通知中心查看"><span class="ic">🌙</span><span style="flex:1"><b>专注模式</b><span class="notif-body">${S.notifs.length} 条通知已静默，仍可在通知中心查看</span></span></button>` : S.notifs.slice(0, 3).map(n => `<button class="notif glass rise" data-open-notifs aria-label="通知 ${esc(n.title)}，打开通知中心">${notifInner(n)}</button>`).join('') || '<p class="muted" style="color:#fff">没有新通知</p>'}</div>
+    <div data-testid="lock-notifs">${S.cc.focus ? `<button class="notif glass rise" data-open-notifs data-testid="focus-summary" aria-label="专注模式，${S.notifs.length} 条通知已静默，打开通知中心查看"><span class="ic">🌙</span><span style="flex:1"><b>专注模式</b><span class="notif-body">${S.notifs.length} 条通知已静默，仍可在通知中心查看</span></span></button>` : (S.notifs.slice(0, 3).map(n => `<button class="notif glass rise" data-open-notifs aria-label="通知 ${esc(n.title)}，打开通知中心">${notifInner(n)}</button>`).join('')
+      + (S.notifs.length > 3 ? `<button class="lock-more glass rise" data-open-notifs data-testid="lock-notifs-more" aria-label="还有 ${S.notifs.length - 3} 条通知，打开通知中心查看全部">还有 ${S.notifs.length - 3} 条通知 ›</button>` : '')) || '<p class="muted" style="color:#fff">没有新通知</p>'}</div>
     <div class="lock-actions"><button class="round-btn glass ${S.cc.torch ? 'on' : ''}" data-lock-act="torch" aria-pressed="${S.cc.torch}" aria-label="手电筒${S.cc.torch ? '（已打开）' : ''}">🔦</button>
     <button class="round-btn glass" data-lock-act="camera" aria-label="打开相机">📷</button></div>
     <button class="unlock-hint" data-unlock data-testid="unlock">向上滑动解锁 ⌃</button></div></div>`;
 }
 function homeHTML() {
   const pages = [0, 1].map(p => `<div class="page" data-page="${p}" ${p === S.homePage ? '' : 'inert'} style="transform:translateX(${(p - S.homePage) * 105}%);opacity:${p === S.homePage ? 1 : 0};pointer-events:${p === S.homePage ? 'auto' : 'none'}">
-    ${APPS.filter(a => a.page === p).map((a, i) => { const un = a.id === 'messages' ? unreadTotal() : a.id === 'mail' ? mailUnread() : 0;
-      return `<button class="appicon rise" style="animation-delay:${i * 35}ms" data-app="${a.id}" data-testid="app-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}${un ? `，${un} ${a.id === 'mail' ? '封' : '条'}未读` : ''}`}">
-      ${un ? `<span class="badge pop" data-testid="${a.id === 'mail' ? 'mail-badge' : 'msg-badge'}">${un}</span>` : ''}${tile(a.hue, a.icon)}<span>${a.name}</span></button>`; }).join('')}</div>`).join('');
+    ${APPS.filter(a => a.page === p).map((a, i) => { const bd = badgeFor(a.id);
+      return `<button class="appicon rise" style="animation-delay:${i * 35}ms" data-app="${a.id}" data-testid="app-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}${bd.n ? `，${bd.n} ${bd.unit}` : ''}`}">
+      ${bd.n ? `<span class="badge pop" data-testid="${a.id}-badge">${badgeText(bd.n)}</span>` : ''}${tileFor(a)}<span>${a.name}</span></button>`; }).join('')}</div>`).join('');
   const dock = APPS.filter(a => a.dock);
   return `<div class="view"><div class="wallpaper"></div><div class="home ${S.jiggle ? 'jiggle' : ''}" data-testid="home-screen">
     ${S.jiggle ? '<button class="jiggle-done glass" data-jiggle-done data-testid="jiggle-done">完成</button>' : ''}
     <div class="pages" id="pages">${pages}</div>
     <button class="searchpill glass" data-search>🔍 搜索</button>
     <div class="dots" role="group" aria-label="主屏页面">${[0, 1].map(p => `<button data-home-page="${p}" aria-label="第 ${p + 1} 页" ${p === S.homePage ? 'aria-current="page"' : ''}><i class="${p === S.homePage ? 'on' : ''}"></i></button>`).join('')}</div>
-    <div class="dock glass">${dock.map(a => { const un = a.id === 'messages' ? unreadTotal() : a.id === 'mail' ? mailUnread() : 0;
-      return `<button class="appicon" data-app="${a.id}" data-testid="dock-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}${un ? `，${un} ${a.id === 'mail' ? '封' : '条'}未读` : ''}`}">${un ? `<span class="badge pop">${un}</span>` : ''}${tile(a.hue, a.icon)}</button>`; }).join('')}</div>
+    <div class="dock glass">${dock.map(a => { const bd = badgeFor(a.id);
+      return `<button class="appicon" data-app="${a.id}" data-testid="dock-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}${bd.n ? `，${bd.n} ${bd.unit}` : ''}`}">${bd.n ? `<span class="badge pop">${badgeText(bd.n)}</span>` : ''}${tileFor(a)}</button>`; }).join('')}</div>
   </div></div>`;
 }
 function appHead(title: string, extra = '') {
   return `<div class="apphead"><button class="iconbtn" data-home aria-label="返回主屏">‹</button><h1>${title}</h1>${extra}</div>`;
 }
+function searchRow(a: { id: string; name: string; icon: string }) { const bd = badgeFor(a.id);
+  return `<button class="listrow" data-app="${a.id}" aria-label="打开${a.name}${bd.n ? `，${bd.n} ${bd.unit}` : ''}">${a.icon} ${a.name}${bd.n ? `<span class="rowbadge">${badgeText(bd.n)}</span>` : ''}</button>`; }
 function overlayHTML() {
   if (S.overlay === 'control') {
     const t = (k: string, icon: string, label: string) => { const on = Boolean((S.cc as Record<string, unknown>)[k]);
@@ -341,12 +364,13 @@ function overlayHTML() {
     ${S.cc.focus ? '<p class="muted" data-testid="focus-banner" style="margin:8px 0">🌙 专注模式开启中：通知已静默，仍在此处全量查看</p>' : ''}
     ${S.notifs.length ? S.notifs.map(n => notifCard(n, true)).join('') : '<div class="empty" data-testid="notif-empty">🎉<br>没有新通知</div>'}</div>`;
   if (S.overlay === 'switcher') return `<div class="switcher" role="dialog" aria-modal="true" aria-label="多任务" data-testid="app-switcher"><div class="cards">
-    ${S.recent.map(id => { const a = appById(id)!; return `<div class="taskcard spot" data-task="${id}">${tile(a.hue, a.icon)}<b style="font-size:21px">${a.name}</b>
+    ${S.recent.map(id => { const a = appById(id)!; return `<div class="taskcard spot" data-task="${id}">${tileFor(a)}<b style="font-size:21px">${a.name}</b>
       <p class="muted">上滑关闭 · 点击恢复</p><button class="primary" data-resume="${id}">恢复 ${a.name}</button>
       <button data-close-task="${id}" aria-label="关闭${a.name}">关闭 ✕</button></div>`; }).join('') || '<div class="empty" style="color:#fff">没有最近应用<br><button class="primary" data-switcher-home style="margin-top:14px">回主屏</button></div>'}</div></div>`;
   if (S.overlay === 'search') return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-modal="true" aria-label="搜索" data-testid="search-sheet">
-    <input class="field" data-search-input placeholder="搜索应用…" aria-label="搜索应用"><div data-search-results style="margin-top:10px">
-    ${APPS.slice(0, 6).map(a => `<button class="listrow" data-app="${a.id}">${a.icon} ${a.name}</button>`).join('')}</div></div>`;
+    <input class="field" data-search-input placeholder="搜索应用…" aria-label="搜索应用">
+    <p class="muted" data-search-count aria-live="polite" style="margin:10px 2px 0">全部应用，共 ${APPS.length} 个</p>
+    <div data-search-results style="margin-top:6px">${APPS.map(a => searchRow(a)).join('')}</div></div>`;
   return '';
 }
 function islandExpandedHTML() {
@@ -362,6 +386,7 @@ function islandExpandedHTML() {
 }
 
 let camMode = '照片', camZoom = 1, camFront = false;
+let searchCountTimer = 0;
 let galView = -1, galZoom = 1, galSelect = false; const galSel = new Set<number>();
 let calMonth = new Date(); let calSel = localISO(new Date());
 interface CalcHist { text: string; result: number }
@@ -1080,7 +1105,7 @@ function render() {
     <div class="seg" role="group" aria-label="主题">${(['light', 'dark', 'glass', 'oled'] as Theme[]).map(t => `<button data-theme="${t}" aria-pressed="${settings.theme === t}">${{ light: '浅色', dark: '深色', glass: '玻璃', oled: 'OLED' }[t]}</button>`).join('')}</div></header>
   <main class="stage"><div class="device-wrap"><div class="device"><div class="screen" id="screen" style="filter:brightness(${0.55 + S.cc.bright / 100 * 0.55})">
     ${view}
-    <div class="statusbar ${onLight ? 'on-light' : ''}"><span data-clock>${nowTime()}</span><span>${S.cc.flight ? '✈️' : '📶'} ${S.cc.wifi ? 'Wi-Fi' : ''} 🔋86%</span>
+    <div class="statusbar ${onLight ? 'on-light' : ''}"><span data-clock>${nowTime()}</span><span aria-hidden="true" data-testid="status-icons">${S.cc.rec ? '<i class="rec-dot"></i>' : ''}${S.cc.flight ? '✈️' : '📶'}${S.cc.wifi && !S.cc.flight ? ' Wi-Fi' : ''}${S.cc.focus ? ' 🌙' : ''}<span class="sb-low">${S.cc.bt ? ' 🛜' : ''}${S.cc.torch ? ' 🔦' : ''}</span> 🔋86%</span><span class="sr" data-testid="status-summary">${[S.cc.flight ? '飞行模式' : S.cc.wifi ? 'Wi-Fi 已连接' : 'Wi-Fi 未连接', S.cc.bt ? '蓝牙已开启' : '', S.cc.focus ? '专注模式已开启' : '', S.cc.torch ? '手电筒已开启' : '', S.cc.rec ? '正在录制屏幕' : '', '电量 86%'].filter(Boolean).join('，')}</span>
       <span class="zones"><button data-zone="notifs" aria-label="打开通知中心"></button><button data-zone="island" aria-label="灵动岛"></button><button data-zone="control" aria-label="打开控制中心"></button></span></div>
     <button class="island ${S.overlay === 'island' ? 'expanded' : ''}" data-island data-testid="island" aria-label="灵动岛，当前 ${S.islandMode}">${islandLabel()}</button>
     ${overlayHTML()}${islandExpandedHTML()}${resetOpen ? `<div class="modal-wrap"><div class="modal" role="alertdialog" aria-modal="true" aria-label="清空确认" data-testid="reset-dialog"><h3>清空本地数据？</h3>
@@ -1123,6 +1148,7 @@ function tickOnce() { // 1s interval 与 visibilitychange 回前台共用；过�
   const tISO = localISO(new Date());
   if (tISO !== lastToday) { if (calSel === lastToday) calSel = tISO; lastToday = tISO; ensureToday(S.health, tISO); render(); return; } // 跨午夜单点：补今日健康记录（幂等），不播报不抢焦点
   $$('[data-clock]').forEach(e => e.textContent = nowTime());
+  $$('[data-tile-clock]').forEach(e => e.textContent = nowTime()); // 时钟图标只改文本节点，不整页 render 抢焦点
   $$('[data-world-clock]').forEach(e => { const tz = (e as HTMLElement).dataset.worldClock!; e.textContent = worldTime(tz === 'local' ? '' : tz); }); // 只改文本节点，不整页 render 抢焦点
   checkAlarms();
   const lc = $('[data-testid=lock-clock]'); if (lc) lc.textContent = nowTime();
@@ -1253,7 +1279,7 @@ function closeTask(id: string) { // 上滑/按钮单一出口；撤销按锚点�
   const idx = S.recent.indexOf(id); if (idx < 0) return;
   const anchorId = idx > 0 ? S.recent[idx - 1]! : null;
   S.recent = S.recent.filter(x => x !== id);
-  if (S.screen === 'app' && S.app === id) { S.screen = 'home'; S.app = ''; } // 关掉当前App，底层回主屏
+  if (S.screen === 'app' && S.app === id) { if (lockCamera) { setLockCamera(false); S.screen = 'lock'; } else S.screen = 'home'; S.app = ''; history.pushState(null, '', routeHash({ screen: S.screen, app: '', params: {} })); } // 关掉当前App：锁屏相机回锁屏，其余回主屏
   render();
   let undone = false;
   toast(`已关闭${appById(id)?.name ?? ''}`, { label: '撤销', fn: () => {
@@ -1279,13 +1305,13 @@ function bind() {
   $$('[data-home]', root).forEach(b => b.addEventListener('click', () => go('home')));
   $('[data-jiggle-done]', root)?.addEventListener('click', () => { S.jiggle = false; render(); });
   $$('[data-home-page]', root).forEach(b => b.addEventListener('click', () => setHomePage(Number(b.dataset.homePage))));
-  $('[data-go-lock]', root)?.addEventListener('click', () => { S.unlocked = false; go('lock'); });
+  $('[data-go-lock]', root)?.addEventListener('click', () => { setLockCamera(false); S.unlocked = false; go('lock'); });
   $('[data-go-home]', root)?.addEventListener('click', () => go('home'));
   $('[data-open-switcher]', root)?.addEventListener('click', () => setOverlay('switcher'));
   $('[data-unlock]', root)?.addEventListener('click', unlock);
   $$('[data-open-notifs]', root).forEach(b => b.addEventListener('click', () => setOverlay('notifs')));
   $$('[data-lock-act]', root).forEach(b => b.addEventListener('click', () => {
-    if (b.dataset.lockAct === 'camera') { S.unlocked = true; openApp('camera'); }
+    if (b.dataset.lockAct === 'camera') { openApp('camera'); } // 锁屏相机不解锁，退出回锁屏（openApp 守卫+go 拦截）
     else { S.cc.torch = !S.cc.torch; render(); toast(S.cc.torch ? '手电筒已打开（模拟）' : '手电筒已关闭'); }
   }));
   const screen = $('#screen', root)!;
@@ -1425,13 +1451,26 @@ function bind() {
     card.addEventListener('pointercancel', () => end(true));
   });
   // search
-  $('[data-search]', root)?.addEventListener('click', () => { setOverlay('search'); later(60, () => $<HTMLInputElement>('[data-search-input]')?.focus()); });
-  $<HTMLInputElement>('[data-search-input]', root)?.addEventListener('input', e => {
-    const q = (e.target as HTMLInputElement).value.trim();
-    const res = APPS.filter(a => !q || a.name.includes(q) || a.id.includes(q.toLowerCase()));
-    $('[data-search-results]')!.innerHTML = res.length ? res.map(a => `<button class="listrow" data-app="${a.id}">${a.icon} ${a.name}</button>`).join('') : '<div class="empty">没有找到应用</div>';
-    $$('[data-search-results] [data-app]').forEach(b => b.addEventListener('click', () => openApp(b.dataset.app!)));
-  });
+  $('[data-search]', root)?.addEventListener('click', () => { S.jiggle = false; setOverlay('search'); later(60, () => $<HTMLInputElement>('[data-search-input]')?.focus()); }); // 编辑态点搜索先退出编辑再开搜索，与点图标一致
+  const searchInput = $<HTMLInputElement>('[data-search-input]', root);
+  if (searchInput) {
+    const runSearch = () => {
+      const q = searchInput.value.trim();
+      const res = APPS.filter(a => !q || a.name.includes(q) || a.id.includes(q.toLowerCase()));
+      $('[data-search-results]')!.innerHTML = res.length ? res.map(a => searchRow(a)).join('')
+        : `<div class="empty">没有找到「${esc(q)}」<br><button class="primary" data-search-clear style="margin-top:12px">清除搜索</button></div>`;
+      $$('[data-search-results] [data-app]').forEach(b => b.addEventListener('click', () => openApp(b.dataset.app!)));
+      $('[data-search-clear]')?.addEventListener('click', () => { searchInput.value = ''; runSearch(); searchInput.focus(); });
+      clearTimeout(searchCountTimer); // 计数防抖播报：连打不刷屏，只在停顿后更新 aria-live
+      searchCountTimer = window.setTimeout(() => { const c = $('[data-search-count]'); const text = q ? `找到 ${res.length} 个应用` : `全部应用，共 ${APPS.length} 个`; if (c && c.textContent !== text) c.textContent = text; }, 250);
+      return res;
+    };
+    searchInput.addEventListener('input', runSearch);
+    searchInput.addEventListener('keydown', e => { // 回车打开首个结果；输入法组字中（isComposing/229）回车是确认拼音，不得触发
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault(); const res = runSearch(); if (res[0]) openApp(res[0].id);
+    });
+  }
   bindApps(root);
   if (resetOpen) {
     const modal = $('.modal', root);
@@ -1450,7 +1489,7 @@ function bind() {
   // glass spot follow
   $$('.spot', root).forEach(el => el.addEventListener('pointermove', e => { const r = el.getBoundingClientRect(); el.style.setProperty('--mx', ((e.clientX - r.left) / r.width * 100) + '%'); el.style.setProperty('--my', ((e.clientY - r.top) / r.height * 100) + '%'); }));
 }
-function unlock() { S.unlocked = true; blip(settings.sound, 880); go('home'); toast('已解锁'); }
+function unlock() { setLockCamera(false); S.unlocked = true; blip(settings.sound, 880); go('home'); toast('已解锁'); }
 function togglePlay() {
   syncMusicPos(); // 暂停前固化已播量
   if (!S.music.playing && S.music.pos >= TRACKS[S.music.track]!.dur) S.music.pos = 0; // 停在队尾时再播放从头
@@ -1477,6 +1516,7 @@ function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏�
   S.islandMode = 'idle'; S.timerSec = 300; S.callSec = 0; recStartedAt = 0; timerEndsAt = 0; callStartedAt = 0; musicAnchorAt = 0; camRec = { on: false, startedAt: 0 };
   S.homePage = 0; S.jiggle = false; S.overlay = ''; noteEdit = ''; noteDraft = { title: '', body: '' }; noteQuery = ''; calcState = freshCalc();
   browserTabs = freshTabs(); browserTab = 0; camMode = '照片'; camZoom = 1; camFront = false;
+  setLockCamera(false); S.unlocked = true;
   go('home'); toast('已恢复初始数据');
 }
 function calcPress(k: string) { // cur 恒为合法数字串，错误态走 error 标志分离显示；左结合语义由表达式行明示
@@ -2186,7 +2226,8 @@ export function init() {
   const route = parseRoute(location.hash || loadJSON(store, 'phone18:lastRoute', '#/lock'));
   if (route.params.theme && ['light', 'dark', 'glass', 'oled'].includes(route.params.theme)) settings.theme = route.params.theme as Theme;
   if (route.params.speed && [0.5, 1, 1.5].includes(Number(route.params.speed))) settings.speed = Number(route.params.speed);
-  if (route.screen === 'app' && route.app) { S.screen = 'app'; S.app = route.app; S.unlocked = true; }
+  if (route.screen === 'app' && route.app === 'camera' && lockCamera) { S.screen = 'app'; S.app = 'camera'; S.unlocked = false; } // 刷新恢复锁屏相机，不绕过解锁
+  else if (route.screen === 'app' && route.app) { S.screen = 'app'; S.app = route.app; S.unlocked = true; }
   else if (route.screen === 'home') { S.screen = 'home'; S.unlocked = true; }
   else if (route.screen === 'control-center') { S.screen = 'home'; S.unlocked = true; S.overlay = 'control'; }
   else if (route.screen === 'notification-center') { S.screen = 'home'; S.unlocked = true; S.overlay = 'notifs'; }
@@ -2201,6 +2242,7 @@ export function init() {
     const r = parseRoute(location.hash);
     const cur = routeHash({ screen: S.screen, app: S.app, params: {} });
     if (location.hash === cur) return;
+    if (lockCamera && !(r.screen === 'app' && r.app === 'camera')) { setLockCamera(false); S.screen = 'lock'; S.app = ''; S.overlay = ''; location.hash = '#/lock'; render(); return; } // 手改 hash/后退也不能绕出锁屏相机
     if (r.screen === 'app' && r.app) { S.screen = 'app'; S.app = r.app; S.unlocked = true; }
     else { S.screen = r.screen === 'settings' ? 'app' : r.screen; if (r.screen === 'settings') S.app = 'settings'; if (r.screen !== 'lock') S.unlocked = true; }
     S.overlay = r.screen === 'control-center' ? 'control' : r.screen === 'notification-center' ? 'notifs' : r.screen === 'app-switcher' ? 'switcher' : '';

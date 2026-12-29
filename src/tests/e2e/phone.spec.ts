@@ -750,7 +750,7 @@ test('round8 reduced-motion follows system until manual override', async ({ page
 
 test('round9 messages: unread badge, send+reply, esc, delete undo, dirty healing', async ({ page }) => {
   await unlock(page);
-  await expect(page.getByTestId('msg-badge')).toHaveText('1'); // 角标=信息未读，非通知总数(3)
+  await expect(page.getByTestId('messages-badge')).toHaveText('1'); // 角标=信息未读，非通知总数(3)
   await page.getByTestId('dock-messages').click();
   await expect(page.getByTestId('msg-summary')).toContainText('1 条未读');
   await page.locator('[data-msg-thread="t-xiaolin"]').click();
@@ -1437,4 +1437,83 @@ test('round16 store: dirty healing, flight refuses new install, Esc detail back'
   await expect(page.getByTestId('app-store')).toContainText('枝叶脑图');
   await page.keyboard.press('Escape');
   await expect(page.locator('[data-store-open="mind-map"]')).toBeFocused();
+});
+
+test('round17: lock camera no-unlock exits, notif overflow, refresh guard', async ({ page }) => {
+  // 通知溢出：5 条只显 3 + 还有 2 条
+  await page.evaluate(() => localStorage.setItem('phone18:notifications', JSON.stringify([1,2,3,4,5].map(i => ({ id: 'n'+i, title: '通知'+i, body: '正文', time: '现在', icon: '🔔', hue: 200 })))));
+  await page.reload();
+  await expect(page.getByTestId('lock-notifs-more')).toContainText('还有 2 条通知');
+  await page.getByTestId('lock-notifs-more').click();
+  await expect(page.getByTestId('notification-center')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('lock-screen')).toBeVisible();
+  // 锁屏相机：不解锁，控制中心音乐跳转被拒，手势条回锁屏
+  await page.locator('[data-lock-act="camera"]').click();
+  await expect(page.getByTestId('app-camera')).toBeVisible();
+  let st = await page.evaluate(() => (window as any).__PHONE_STATE__);
+  expect(st.unlocked).toBe(false); expect(st.lockCamera).toBe(true);
+  await page.getByRole('button', { name: '打开控制中心' }).click();
+  await page.getByTestId('cc-music-cc').click();
+  await expect(page.locator('.toast')).toContainText('请先解锁');
+  await expect(page.getByTestId('app-camera')).toBeVisible(); // 仍在锁屏相机，未绕过
+  await page.reload(); // 刷新恢复锁屏相机，仍未解锁
+  await expect(page.getByTestId('app-camera')).toBeVisible();
+  st = await page.evaluate(() => (window as any).__PHONE_STATE__);
+  expect(st.unlocked).toBe(false); expect(st.lockCamera).toBe(true);
+  await page.getByTestId('homebar').click();
+  await expect(page.getByTestId('lock-screen')).toBeVisible();
+  // 正常解锁进相机：出口回主屏不误伤
+  await unlock(page); await openApp(page, 'camera');
+  await page.getByTestId('homebar').click();
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+});
+
+test('round17: badges/store cap, dynamic tiles, status summary, search IME/enter/empty, jiggle search', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('phone18:messages', JSON.stringify([
+    { id: 't1', name: '甲', hue: 130, unread: 60, msgs: [] }, { id: 't2', name: '乙', hue: 200, unread: 60, msgs: [] }])));
+  await page.reload();
+  await unlock(page);
+  await expect(page.getByTestId('messages-badge')).toHaveText('99+'); // 显示封顶
+  await expect(page.getByTestId('dock-messages')).toHaveAttribute('aria-label', /120 条未读/); // label 真实数
+  await expect(page.getByTestId('store-badge')).toHaveText('2'); // 商店可更新角标（种子 2 个旧版）
+  await expect(page.getByTestId('app-store')).toHaveAttribute('aria-label', /2 个可更新/);
+  // 动态图标：日历显今日日期，时钟显 HH:MM
+  const today = await page.evaluate(() => new Date().getDate());
+  await expect(page.getByTestId('app-calendar')).toContainText(String(today));
+  await page.locator('[data-home-page="1"]').click();
+  await expect(page.locator('[data-tile-clock]').first()).toHaveText(/^\d{2}:\d{2}$/);
+  await page.locator('[data-home-page="0"]').click();
+  // 状态栏摘要（sr）与指示
+  await expect(page.getByTestId('status-summary')).toContainText('电量 86%');
+  await page.getByRole('button', { name: '打开控制中心' }).click();
+  await page.getByTestId('cc-focus').click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('status-summary')).toContainText('专注模式已开启');
+  await expect(page.getByTestId('status-icons')).toContainText('🌙');
+  // 抖动编辑态点搜索：退出编辑并打开搜索
+  const icon = page.getByTestId('app-camera'); const box = await icon.boundingBox();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + 30); await page.mouse.down();
+  await page.waitForTimeout(650); await page.mouse.up();
+  await expect(page.getByTestId('jiggle-done')).toBeVisible();
+  await page.locator('[data-search]').click();
+  await expect(page.getByTestId('search-sheet')).toBeVisible();
+  await expect(page.getByTestId('jiggle-done')).toHaveCount(0);
+  // 搜索：初始全部 18 + 计数；空态回显转义 + 清除恢复焦点
+  await expect(page.locator('[data-search-results] [data-app]')).toHaveCount(18);
+  await expect(page.locator('[data-search-count]')).toContainText('共 18 个');
+  const input = page.locator('[data-search-input]');
+  await input.fill('不存在<img src=x onerror=alert(1)>');
+  await expect(page.locator('[data-search-results]')).toContainText('没有找到「不存在<img');
+  await expect(page.locator('[data-search-results] img')).toHaveCount(0); // 转义未执行
+  await page.keyboard.press('Enter'); // 无结果回车无操作
+  await expect(page.getByTestId('search-sheet')).toBeVisible();
+  await page.locator('[data-search-clear]').click();
+  await expect(input).toHaveValue(''); await expect(input).toBeFocused();
+  // IME 组字中回车不打开，确认后回车打开首个
+  await input.fill('相');
+  await page.evaluate(() => document.querySelector('[data-search-input]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true })));
+  await expect(page.getByTestId('search-sheet')).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('app-camera')).toBeVisible();
 });
