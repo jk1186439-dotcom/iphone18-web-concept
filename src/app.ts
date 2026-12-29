@@ -21,6 +21,7 @@ import { FILE_KINDS, FILE_QUOTA, KIND_META, fmtSize, utf8Bytes, validFileName, u
 import { buildBackup, serializeBackup, parseBackup, backupUsage, backupFileName, fmtBytes, MAX_IMPORT_BYTES } from './lib/backup';
 import { searchEntries, type SearchEntry, type SearchHit } from './lib/search';
 import { pickNextEvent, eventWhen } from './lib/widgets';
+import { groupNotifs, notifAppId } from './lib/notifs';
 
 interface Note { id: string; title: string; body: string; updated: string; updatedAt: number }
 interface CalEvent { id: string; date: string; title: string }
@@ -226,6 +227,7 @@ function announce(key: string, text: string) {
 const MODE_NAMES: Record<string, string> = { idle: '灵动岛空闲', music: '灵动岛音乐', timer: '灵动岛计时器运行中', record: '灵动岛录制中', nav: '灵动岛导航', call: '灵动岛通话中' };
 function galVisible(): number[] { const total = S.gallery.count + S.gallery.shots; const del = new Set(S.gallery.deleted); return Array.from({ length: total }, (_, i) => i).filter(i => !del.has(i)); }
 let suppressClickUntil = 0;
+let notifSuppressUntil = 0; // 通知左滑专用抑制：不占用全局 suppress，避免误吞紧随其后的主屏图标点击（round19 实测）
 let camRec = { on: false, startedAt: 0 }; let lastShotAt = 0; let pendingToast = '';
 function fmtDur(sec: number) { return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; }
 function stopCamRec(): string { // 幂等；录制态只存内存，刷新不恢复（防幽灵录制）
@@ -310,8 +312,14 @@ function notifInner(n: Notif) {
   <span style="flex:1"><b>${esc(n.title)}</b> <span class="muted">${esc(n.time)}</span><span class="notif-body">${esc(n.body)}</span></span>`;
 }
 function notifCard(n: Notif, clearable = false) {
-  return `<div class="notif glass rise" data-notif="${n.id}">${notifInner(n)}
-  ${clearable ? `<button data-clear-notif="${n.id}" aria-label="清除通知 ${esc(n.title)}">✕</button>` : ''}</div>`;
+  if (!clearable) return `<div class="notif glass rise" data-notif="${n.id}">${notifInner(n)}</div>`;
+  const appId = notifAppId(n.app, APPS);
+  // 主体按钮+✕兄弟按钮不嵌套；未知 app 名无按钮语义（组仍显示、✕/左滑可用）
+  const main = appId
+    ? `<button class="notif-main" data-notif-open="${n.id}" aria-label="${esc(n.app)}通知：${esc(n.title)}，打开${esc(n.app)}">${notifInner(n)}</button>`
+    : `<div class="notif-main">${notifInner(n)}</div>`;
+  return `<div class="notif glass rise" data-notif="${n.id}">${main}
+  <button data-clear-notif="${n.id}" aria-label="清除${esc(n.app || '其他')}通知 ${esc(n.title)}">✕</button></div>`;
 }
 function lockHTML() {
   return `<div class="view"><div class="wallpaper wp-${settings.wallpaper}" id="wall" data-testid="wallpaper"></div><div class="lock" data-testid="lock-screen"><h1 class="sr">锁屏</h1>
@@ -428,10 +436,13 @@ function overlayHTML() {
       <button class="primary" data-cc-play>${S.music.playing ? '⏸ 暂停' : '▶ 播放'}</button></div></div>`;
   }
   if (S.overlay === 'notifs') return `<div class="scrim" data-close-overlay></div><div class="sheet glass" role="dialog" aria-modal="true" aria-label="通知中心" data-testid="notification-center">
-    <div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0">通知中心</h3>
+    <div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0">通知中心${S.notifs.length ? ` <span class="muted" style="font-size:13px">共 ${S.notifs.length} 条</span>` : ''}</h3>
     ${S.notifs.length ? '<button data-clear-all>清除全部</button>' : ''}</div>
-    ${S.cc.focus ? '<p class="muted" data-testid="focus-banner" style="margin:8px 0">🌙 专注模式开启中：通知已静默，仍在此处全量查看</p>' : ''}
-    ${S.notifs.length ? S.notifs.map(n => notifCard(n, true)).join('') : '<div class="empty" data-testid="notif-empty">🎉<br>没有新通知</div>'}</div>`;
+    ${S.cc.focus ? '<p class="muted" data-testid="focus-banner" style="margin:8px 0">🌙 专注模式开启中：通知已静默，仍在此处全量查看，点按仍可打开对应应用</p>' : ''}
+    ${S.notifs.length ? groupNotifs(S.notifs).map((g, gi) => `<section role="group" aria-labelledby="notif-group-${gi}" data-testid="notif-group">
+      <h4 class="notif-group-title" id="notif-group-${gi}">${esc(g.app)} · ${g.items.length} 条</h4>
+      ${g.items.map(n => notifCard(n, true)).join('')}</section>`).join('')
+      : '<div class="empty" data-testid="notif-empty" tabindex="-1">🎉<br>没有新通知</div>'}</div>`;
   if (S.overlay === 'switcher') return `<div class="switcher" role="dialog" aria-modal="true" aria-label="多任务" data-testid="app-switcher"><div class="cards">
     ${S.recent.map(id => { const a = appById(id)!; return `<div class="taskcard spot" data-task="${id}">${tileFor(a)}<b style="font-size:21px">${a.name}</b>
       <p class="muted">上滑关闭 · 点击恢复</p><button class="primary" data-resume="${id}">恢复 ${a.name}</button>
@@ -1154,7 +1165,7 @@ function selectorFor(el: Element | null): string {
   if (!el || el === document.body) return '';
   const d = (el as HTMLElement).dataset || {};
   if (d.testid) return `[data-testid="${d.testid}"]`;
-  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill','timerPreset','swAct','alarmToggle','alarmDel','mailOpen','mailStar','mailTab','mapPlace','mapCat','mapMode','mapFav','mapStart','file','fileFav','fileCat','fileSort','fileDel','fileRestore','filePurge','healthAct','walletCard','walletAct','walletKind','walletDefault','storeOpen','storeAct','storeCancel','storeWish','storeTab','storeCat','storeSearch']) {
+  for (const k of ['zone','cc','clearNotif','islandMode','theme','speed','lockAct','app','bright','vol','search','openSwitcher','goLock','goHome','setToggle','camMode','camZoom','city','calDay','calc','note','bTab','pickTrack','track','gal','reset','task','resume','closeTask','homePage','wxUnit','calNav','eventDel','eventInput','bBookmark','bHist','calcHistRow','msgThread','msgDel','dial','callFill','timerPreset','swAct','alarmToggle','alarmDel','mailOpen','mailStar','mailTab','mapPlace','mapCat','mapMode','mapFav','mapStart','file','fileFav','fileCat','fileSort','fileDel','fileRestore','filePurge','healthAct','walletCard','walletAct','walletKind','walletDefault','storeOpen','storeAct','storeCancel','storeWish','storeTab','storeCat','storeSearch','notifOpen']) {
     if (k in d) { const attr = 'data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()); return d[k] ? `[${attr}="${d[k]}"]` : `[${attr}]`; }
   }
   const label = el.getAttribute('aria-label');
@@ -1306,16 +1317,36 @@ function setOverlay(o: typeof S.overlay) {
   if (!next && S.overlay) pendingRestore = true;
   S.overlay = next; render();
 }
+function restoreNotif(gone: Notif, anchorId: string | null) { // 平铺锚点恢复：分组派生自动回原组原位，组空重建
+  const at = anchorId ? S.notifs.findIndex(n => n.id === anchorId) : -1;
+  if (at >= 0) S.notifs.splice(at + 1, 0, gone); else S.notifs.unshift(gone);
+}
 function removeNotif(id: string) {
   const idx = S.notifs.findIndex(n => n.id === id); if (idx < 0) return;
   const anchorId = idx > 0 ? S.notifs[idx - 1]!.id : null;
   const [gone] = S.notifs.splice(idx, 1); render();
+  // 焦点不落 body：落相邻通知主体/清除按钮，无通知落空态
+  ($('[data-notif-open]') || $('[data-clear-notif]') || $('[data-testid="notif-empty"]'))?.focus();
   let undone = false;
   toast('通知已清除', { label: '撤销', fn: () => {
     if (undone || S.notifs.some(n => n.id === gone!.id)) return; undone = true;
-    const at = anchorId ? S.notifs.findIndex(n => n.id === anchorId) : -1;
-    if (at >= 0) S.notifs.splice(at + 1, 0, gone!); else S.notifs.unshift(gone!);
-    render();
+    restoreNotif(gone!, anchorId); render();
+    $(`[data-notif-open="${gone!.id}"]`)?.focus();
+  } });
+}
+function openNotif(id: string) { // 点通知：消费该条（可撤销）+深链打开对应 App 首页（无条目 id 不定位条目）；不改 App 未读/已读真源
+  const idx = S.notifs.findIndex(n => n.id === id); if (idx < 0) return;
+  const n = S.notifs[idx]!; const appId = notifAppId(n.app, APPS); if (!appId) return;
+  if (!S.unlocked) { toast('请先解锁后打开'); return; } // 锁屏态通知中心内也不深链/不消费（守卫延伸）
+  const anchorId = idx > 0 ? S.notifs[idx - 1]!.id : null;
+  const [gone] = S.notifs.splice(idx, 1);
+  openApp(appId); // 关浮层+打开 App；专注模式下同样允许（专注只静默不阻止主动查看）
+  $('[data-home]')?.focus(); // 焦点落 App 首元素（返回主屏），不落 body
+  let undone = false;
+  toast(`已打开${n.app}，该通知已消费`, { label: '撤销', fn: () => {
+    if (undone || S.notifs.some(x => x.id === gone!.id)) return; undone = true;
+    restoreNotif(gone!, anchorId); render(); // 已在 App 内恢复不抢焦点，下次开通知中心可见
+    $('[data-home]')?.focus();
   } });
 }
 function refreshIsland(keepManual = false) { // 单点优先级全序：录制 > 通话 > 计时(含暂停占岛) > 导航(活动路线) > 音乐(播放中) > 手动占位(idle/music/nav未开始)
@@ -1495,13 +1526,18 @@ function bind() {
   $$('[data-cc-play]', root).forEach(b => b.addEventListener('click', togglePlay));
   // notifications
   $$('[data-clear-notif]', root).forEach(b => b.addEventListener('click', () => removeNotif(b.dataset.clearNotif!)));
+  $$('[data-notif-open]', root).forEach(b => b.addEventListener('click', () => {
+    if (Date.now() < notifSuppressUntil) return; // 左滑后松手 click 不误触深链
+    openNotif(b.dataset.notifOpen!);
+  }));
   $('[data-clear-all]', root)?.addEventListener('click', () => {
     const gone = S.notifs; S.notifs = []; render(); let undone = false;
-    toast('通知已全部清除', { label: '撤销', fn: () => { if (undone) return; undone = true; S.notifs = [...gone, ...S.notifs.filter(n => !gone.some(g => g.id === n.id))]; render(); } });
+    $('[data-testid="notif-empty"]')?.focus();
+    toast('通知已全部清除', { label: '撤销', fn: () => { if (undone) return; undone = true; S.notifs = [...gone, ...S.notifs.filter(n => !gone.some(g => g.id === n.id))]; render(); $('[data-notif-open]')?.focus(); } });
   });
   $$('[data-notif]', root).forEach(card => {
     let sx = 0, sy = 0, dx = 0, active = false;
-    card.addEventListener('pointerdown', e => { if ((e.target as HTMLElement).closest('button')) return; sx = e.clientX; sy = e.clientY; dx = 0; active = true; });
+    card.addEventListener('pointerdown', e => { if ((e.target as HTMLElement).closest('[data-clear-notif]')) return; sx = e.clientX; sy = e.clientY; dx = 0; active = true; });
     card.addEventListener('pointermove', e => {
       if (!active) return; const mx = e.clientX - sx, my = e.clientY - sy;
       if (Math.abs(mx) < 8 || Math.abs(mx) <= Math.abs(my)) return;
@@ -1511,6 +1547,7 @@ function bind() {
     });
     const end = () => {
       if (!active) return; active = false;
+      if (Math.abs(dx) > 8) notifSuppressUntil = Date.now() + 450; // 滑动松手抑制主体按钮 click 深链
       if (dx < -72) removeNotif(card.dataset.notif!);
       else { card.style.transition = ''; card.style.transform = ''; card.style.opacity = ''; }
       dx = 0;

@@ -1930,3 +1930,51 @@ test('round25 wallpaper: dirty stored value heals to aurora, hard reset returns 
   await expect(page.getByTestId('home-screen')).toBeVisible();
   await expect(page.getByTestId('wallpaper')).toHaveClass(/wp-aurora/);
 });
+
+test('round26 notifs: grouped, tap consumes+deep-links+undo, unread untouched, swipe no deep-link', async ({ page }) => {
+  await unlock(page);
+  await page.locator('[data-zone="notifs"]').click();
+  await expect(page.getByTestId('notification-center')).toContainText('共 3 条');
+  await expect(page.getByTestId('notif-group')).toHaveCount(3);
+  await expect(page.locator('#notif-group-0')).toContainText('信息 · 1 条');
+  const before = await page.evaluate(() => (window as any).__PHONE_STATE__.unread);
+  await page.locator('[data-notif-open="n1"]').click();
+  await expect(page.getByTestId('app-messages')).toBeVisible(); // 深链打开信息 App
+  const st = await page.evaluate(() => (window as any).__PHONE_STATE__);
+  expect(st.notifCount).toBe(2); // 已消费
+  expect(st.unread).toBe(before); // 不改 App 未读真源
+  await page.locator('.toast button').click(); // 撤销恢复
+  await page.getByTestId('homebar').click();
+  await page.locator('[data-zone="notifs"]').click();
+  await expect(page.locator('[data-notif]')).toHaveCount(3); // 恢复回原组
+  await expect(page.locator('[data-notif]').first()).toHaveAttribute('data-notif', 'n1');
+  // 左滑清除不误触深链
+  const box = await page.locator('[data-notif="n1"]').boundingBox();
+  await page.mouse.move(box!.x + box!.width * 0.8, box!.y + 20);
+  await page.mouse.down(); await page.mouse.move(box!.x + 10, box!.y + 20, { steps: 8 }); await page.mouse.up();
+  await expect(page.getByTestId('notification-center')).toBeVisible();
+  await expect(page.locator('[data-notif]')).toHaveCount(2);
+});
+
+test('round26 notifs: locked center tap does not deep-link/consume, unknown app non-button', async ({ page }) => {
+  await page.evaluate(() => localStorage.setItem('phone18:notifications', JSON.stringify([
+    { id: 'u1', app: '未知应用', icon: '🔔', hue: 1, title: '神秘通知', body: 'x', time: '刚刚' },
+    { id: 'k1', app: '天气', icon: '⛅', hue: 200, title: '嘉兴', body: '晴', time: '刚刚' },
+    { id: 'u2', app: '未知应用', icon: '🔔', hue: 1, title: '第二条', body: 'y', time: '刚刚' },
+  ])));
+  await page.reload();
+  await expect(page.getByTestId('lock-screen')).toBeVisible();
+  await page.locator('[data-open-notifs]').first().click();
+  await expect(page.getByTestId('notification-center')).toBeVisible();
+  await expect(page.getByTestId('notif-group')).toHaveCount(2); // 未知应用组仍显示且合并
+  await expect(page.locator('#notif-group-0')).toContainText('未知应用 · 2 条');
+  await expect(page.locator('[data-notif-open="u1"]')).toHaveCount(0); // 未知 app 非按钮
+  await page.locator('[data-notif-open="k1"]').click(); // 锁屏态点通知不深链不消费
+  await expect(page.locator('.toast')).toContainText('请先解锁后打开');
+  await expect(page.getByTestId('notification-center')).toBeVisible();
+  await expect(page.locator('[data-notif]')).toHaveCount(3);
+  await page.locator('[data-clear-notif="u1"]').click(); // 未知 app ✕ 可用，焦点落相邻
+  await expect(page.locator('[data-notif]')).toHaveCount(2);
+  const focusInSheet = await page.evaluate(() => !!document.activeElement?.closest('[data-testid="notification-center"]'));
+  expect(focusInSheet).toBe(true);
+});

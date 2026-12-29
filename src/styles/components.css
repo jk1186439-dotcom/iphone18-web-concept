@@ -157,3 +157,5 @@ html.eco .playing .disc-big{animation-duration:18s}html.eco .island .disc{animat
 .cal-grid button::after{content:"";position:absolute;inset:-3px 0}
 .search-group{margin:14px 2px 2px;font-size:13px;color:var(--muted)}
 .search-hit.active{background:var(--surface2);outline:2px solid var(--accent);outline-offset:-2px}
+.notif-main{flex:1;display:flex;gap:11px;align-items:flex-start;text-align:left;min-width:0;padding:0}
+.notif-group-title{margin:16px 2px 0;font-size:13px;color:var(--muted)}

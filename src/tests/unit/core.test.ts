@@ -385,3 +385,19 @@ describe('home widgets pickNextEvent (round24)', () => {
     expect(eventWhen('bad', '2026-12-29')).toBe('');
   });
 });
+
+import { groupNotifs, notifAppId } from '../../lib/notifs';
+describe('round26 notif grouping', () => {
+  const n = (id: string, app: string) => ({ id, app, icon: '🔔', hue: 1, title: id, body: '', time: '' });
+  it('groups by first occurrence, keeps in-group order, empty app -> 其他', () => {
+    const g = groupNotifs([n('a', '信息'), n('b', '日历'), n('c', '信息'), n('d', '  ')]);
+    expect(g.map(x => x.app)).toEqual(['信息', '日历', '其他']);
+    expect(g[0]!.items.map(x => x.id)).toEqual(['a', 'c']);
+    expect(groupNotifs([])).toEqual([]);
+  });
+  it('app name whitelist match, unknown -> empty', () => {
+    expect(notifAppId('信息', APPS)).toBe('messages');
+    expect(notifAppId('不存在的应用', APPS)).toBe('');
+    expect(notifAppId('__proto__', APPS)).toBe('');
+  });
+});
