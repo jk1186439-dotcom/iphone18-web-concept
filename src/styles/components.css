@@ -23,6 +23,15 @@
 .jiggle .tile{animation:jiggle .28s ease-in-out infinite}
 .dots{display:flex;gap:2px;justify-content:center;padding:2px}.dots button{padding:10px 6px;display:grid;place-items:center;min-height:30px}.dots i{width:7px;height:7px;border-radius:50%;background:rgba(255,255,255,.45)}.dots i.on{background:#fff}
 .dock{border-radius:30px;display:grid;grid-template-columns:repeat(4,1fr);padding:11px 8px 5px}
+/* 主屏小组件（round24）：页内首行各占2列；小高度/横屏隐藏防溢出叠 dock（图标与 App 内入口仍在） */
+.widget{grid-column:span 2;min-height:92px;border-radius:22px;color:#fff;text-align:left;padding:12px 14px;display:flex;flex-direction:column;gap:2px;text-shadow:0 1px 5px rgba(0,0,0,.45);overflow:hidden}
+.widget .w-top{font-size:12px;font-weight:700;opacity:.92;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.widget .w-big{font-size:30px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.widget .w-big small{font-size:12px;font-weight:600;opacity:.85}
+.widget .w-sub{font-size:11.5px;opacity:.88;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.widget .w-bar{display:block;height:6px;border-radius:3px;background:rgba(255,255,255,.3);overflow:hidden;margin:4px 0 2px}
+.widget .w-bar i{display:block;height:100%;background:#fff;border-radius:3px;transform-origin:left}
+@media(max-height:640px){.widget{display:none}}
 /* app generic */
 .appview{padding-top:54px;background:var(--surface);color:var(--text);height:100%;display:flex;flex-direction:column;position:relative}
 .apphead{display:flex;align-items:center;gap:8px;padding:6px 16px 10px}

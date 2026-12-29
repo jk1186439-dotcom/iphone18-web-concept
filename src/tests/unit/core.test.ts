@@ -364,3 +364,20 @@ describe('global search (round23)', () => {
     expect(s).toContain('去南湖拍照'); expect(s.startsWith('…')).toBe(true); expect(s.length).toBeLessThan(50);
   });
 });
+
+import { pickNextEvent, eventWhen } from '../../lib/widgets';
+describe('home widgets pickNextEvent (round24)', () => {
+  const ev = (id: string, date: string) => ({ id, date, title: id });
+  it('today first (insertion order), else nearest future, past/invalid excluded, dirty tolerated', () => {
+    const list = [ev('past', '2026-12-28'), ev('future', '2027-01-05'), ev('today-a', '2026-12-29'), ev('today-b', '2026-12-29'), ev('bad', '2026-13-40')];
+    expect(pickNextEvent(list, '2026-12-29')?.id).toBe('today-a');
+    expect(pickNextEvent(list.filter(e => !e.id.startsWith('today')), '2026-12-29')?.id).toBe('future');
+    expect(pickNextEvent([ev('past', '2026-12-01')], '2026-12-29')).toBeNull();
+    expect(pickNextEvent(null, '2026-12-29')).toBeNull();
+    expect(pickNextEvent(list, 'junk')).toBeNull();
+    expect(eventWhen('2026-12-29', '2026-12-29')).toBe('今天');
+    expect(eventWhen('2026-12-30', '2026-12-29')).toBe('明天');
+    expect(eventWhen('2027-01-05', '2026-12-29')).toBe('1月5日');
+    expect(eventWhen('bad', '2026-12-29')).toBe('');
+  });
+});

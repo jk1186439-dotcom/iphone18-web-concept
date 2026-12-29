@@ -20,6 +20,7 @@ import { CATALOG, STORE_CATS, catalogById, normalizeStore, defaultStore, isInsta
 import { FILE_KINDS, FILE_QUOTA, KIND_META, fmtSize, utf8Bytes, validFileName, uniqueName, visibleFiles, storageUsed, trashUsed, type FileItem, type FileCat, type FileSort } from './lib/files';
 import { buildBackup, serializeBackup, parseBackup, backupUsage, backupFileName, fmtBytes, MAX_IMPORT_BYTES } from './lib/backup';
 import { searchEntries, type SearchEntry, type SearchHit } from './lib/search';
+import { pickNextEvent, eventWhen } from './lib/widgets';
 
 interface Note { id: string; title: string; body: string; updated: string; updatedAt: number }
 interface CalEvent { id: string; date: string; title: string }
@@ -319,8 +320,33 @@ function lockHTML() {
     <button class="round-btn glass" data-lock-act="camera" aria-label="打开相机">📷</button></div>
     <button class="unlock-hint" data-unlock data-testid="unlock">向上滑动解锁 ⌃</button></div></div>`;
 }
+// 主屏小组件（round24）：页内 grid 首行各占 2 列随页切换/inert/横滑；整块跳转不嵌套按钮；
+// label 含摘要+动作、不 aria-live；长按不进 jiggle（不可编辑），jiggle 态点按退出编辑与图标一致；
+// 数据 render 时取最新，跨午夜靠 tick 的 today 单点 render 更新（不新加 interval、不播报）
+function widgetsHTML(p: number) {
+  const jig = S.jiggle ? '（编辑模式，点击退出编辑）' : '';
+  if (p === 0) {
+    const w = getCity(); const base = cityTempC();
+    const todayISO = localISO(new Date()); const next = pickNextEvent(S.events, todayISO);
+    const todayCount = S.events.filter(e => e.date === todayISO).length;
+    const d = new Date();
+    return `<button class="widget glass rise" data-app="weather" data-widget="weather" data-testid="widget-weather" aria-label="天气小组件，${esc(S.weather.city)}，${esc(w.cond)}，${fmtT(base)} 度${S.weather.unit === 'F' ? '华氏' : '摄氏'}，打开天气${jig}">
+      <span class="w-top"><span aria-hidden="true">${w.icon}</span> ${esc(S.weather.city)}</span><b class="w-big">${fmtT(base)}°${S.weather.unit}</b><span class="w-sub">${esc(w.cond)} · 最高 ${fmtT(base + 4)}° 最低 ${fmtT(base - 5)}°</span></button>
+    <button class="widget glass rise" data-app="calendar" data-widget="calendar" data-testid="widget-calendar" aria-label="日历小组件，${d.getMonth() + 1}月${d.getDate()}日${'周' + '日一二三四五六'[d.getDay()]}，${todayCount ? `今日 ${todayCount} 个日程` : '今日无日程'}${next ? `，最近：${eventWhen(next.date, todayISO)} ${esc(next.title)}` : ''}，打开日历${jig}">
+      <span class="w-top"><span aria-hidden="true">📅</span> ${'周' + '日一二三四五六'[d.getDay()]} · ${d.getMonth() + 1}月${d.getDate()}日</span><b class="w-big" style="font-size:17px">${next ? esc(next.title) : '无日程'}</b><span class="w-sub">${next ? `${eventWhen(next.date, todayISO)}${todayCount ? ` · 今日 ${todayCount} 个日程` : ''}` : '点按添加日程'}</span></button>`;
+  }
+  const todayISO = localISO(new Date()); const day = ensureToday(S.health, todayISO);
+  const pct = Math.round(ringPct(day.steps, S.health.goal) * 100);
+  const t = TRACKS[S.music.track]!;
+  return `<button class="widget glass rise" data-app="health" data-widget="health" data-testid="widget-health" aria-label="健康小组件，今日步数 ${day.steps} 步，目标 ${S.health.goal} 步，${pct}%，饮水 ${day.water} 毫升，打开健康${jig}">
+      <span class="w-top"><span aria-hidden="true">❤️</span> 今日步数</span><b class="w-big">${day.steps}<small> / ${S.health.goal} 步</small></b>
+      <span class="w-bar" aria-hidden="true"><i style="transform:${barScale(pct)}"></i></span><span class="w-sub">${pct}% · 💧 ${day.water} / ${S.health.waterGoal} ml</span></button>
+    <button class="widget glass rise" data-app="music" data-widget="music" data-testid="widget-music" aria-label="音乐小组件，${S.music.playing ? '正在播放' : '已暂停'}：${esc(t.title)}，${esc(t.artist)}，打开音乐${jig}">
+      <span class="w-top"><span aria-hidden="true">${S.music.playing ? '▶' : '⏸'}</span> ${S.music.playing ? '正在播放' : '已暂停'}</span><b class="w-big" style="font-size:17px">${esc(t.title)}</b><span class="w-sub">${esc(t.artist)}</span></button>`;
+}
 function homeHTML() {
   const pages = [0, 1].map(p => `<div class="page" data-page="${p}" ${p === S.homePage ? '' : 'inert'} style="transform:translateX(${(p - S.homePage) * 105}%);opacity:${p === S.homePage ? 1 : 0};pointer-events:${p === S.homePage ? 'auto' : 'none'}">
+    ${widgetsHTML(p)}
     ${APPS.filter(a => a.page === p).map((a, i) => { const bd = badgeFor(a.id);
       return `<button class="appicon rise" style="animation-delay:${i * 35}ms" data-app="${a.id}" data-testid="app-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}${bd.n ? `，${bd.n} ${bd.unit}` : ''}`}">
       ${bd.n ? `<span class="badge pop" data-testid="${a.id}-badge">${badgeText(bd.n)}</span>` : ''}${tileFor(a)}<span>${a.name}</span></button>`; }).join('')}</div>`).join('');
@@ -1361,9 +1387,16 @@ function bind() {
     toast(k === 'reduced' ? (settings.reduced ? '已减少动态效果' : '动态效果已开启') : (settings.sound ? '音效已开启' : '音效已关闭'));
   }));
   $$('[data-app]', root).forEach(b => {
-    b.addEventListener('click', () => { if (Date.now() < suppressClickUntil) return; if (S.jiggle) { S.jiggle = false; render(); return; } openApp(b.dataset.app!); });
+    b.addEventListener('click', () => { if (Date.now() < suppressClickUntil) return; if (S.jiggle) { S.jiggle = false; render(); return; }
+      if (b.dataset.widget === 'calendar') { // 深链显式设内部状态：跳到最近日程日（无则今天），不只 go(app)
+        const todayISO = localISO(new Date()); const next = pickNextEvent(S.events, todayISO);
+        calSel = next ? next.date : todayISO;
+        calMonth = new Date(Number(calSel.slice(0, 4)), Number(calSel.slice(5, 7)) - 1, 1);
+      }
+      openApp(b.dataset.app!); });
     b.addEventListener('contextmenu', e => { if (S.screen === 'home') e.preventDefault(); });
-    onLongPress(b, () => { if (S.screen === 'home' && !S.jiggle) { suppressClickUntil = Date.now() + 450; S.jiggle = true; render(); $('[data-jiggle-done]')?.focus(); toast('编辑模式：点「完成」退出'); } });
+    if (b.dataset.widget) onLongPress(b, () => { suppressClickUntil = Date.now() + 450; }); // 小组件不可编辑：长按不进 jiggle，仅抑制松手 click 防误开（round24 审查拍板）
+    else onLongPress(b, () => { if (S.screen === 'home' && !S.jiggle) { suppressClickUntil = Date.now() + 450; S.jiggle = true; render(); $('[data-jiggle-done]')?.focus(); toast('编辑模式：点「完成」退出'); } });
   });
   $$('[data-home]', root).forEach(b => b.addEventListener('click', () => go('home')));
   $('[data-jiggle-done]', root)?.addEventListener('click', () => { S.jiggle = false; render(); });

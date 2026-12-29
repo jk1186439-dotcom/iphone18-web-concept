@@ -1843,3 +1843,53 @@ test('round23 global search: note/file/calendar/wallet deep links, multi-term AN
   await page.locator('[data-testid^="search-hit-card-"]').first().click();
   await expect(page.locator('[data-wallet-back]')).toBeFocused();
 });
+
+test('round24 widgets: page1 weather/calendar content, labels, deep links', async ({ page }) => {
+  await unlock(page);
+  const wx = page.getByTestId('widget-weather');
+  await expect(wx).toBeVisible();
+  await expect(wx).toHaveAttribute('aria-label', /天气小组件，.+，打开天气/);
+  await expect(wx).not.toHaveAttribute('aria-live', /.*/);
+  const cal = page.getByTestId('widget-calendar');
+  await expect(cal).toContainText('设计评审 15:00'); // 种子今日日程
+  await expect(cal).toHaveAttribute('aria-label', /日历小组件，.+今日 1 个日程.+打开日历/);
+  await cal.click(); // 深链到今日日程日
+  await expect(page.getByTestId('app-calendar')).toContainText('设计评审 15:00');
+  await page.getByTestId('homebar').click();
+  await page.getByTestId('widget-weather').click();
+  await expect(page.getByTestId('app-weather')).toBeVisible();
+});
+
+test('round24 widgets: page2 health/music, long-press no jiggle, jiggle click exits, drag from widget switches page, small height hides', async ({ page }) => {
+  await unlock(page);
+  // 从小组件上起手横滑切页，不误开天气
+  const wx = await page.getByTestId('widget-weather').boundingBox();
+  await page.mouse.move(wx!.x + wx!.width * 0.8, wx!.y + wx!.height / 2); await page.mouse.down();
+  await page.mouse.move(wx!.x - 60, wx!.y + wx!.height / 2, { steps: 10 }); await page.mouse.up();
+  await expect(page.locator('[data-home-page="1"]')).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  await page.waitForTimeout(650);
+  await expect(page.getByTestId('widget-health')).toHaveAttribute('aria-label', /健康小组件，今日步数 \d+ 步，目标 \d+ 步，\d+%，饮水 \d+ 毫升，打开健康/);
+  await expect(page.getByTestId('widget-music')).toHaveAttribute('aria-label', /音乐小组件，已暂停：.+，打开音乐/);
+  // 长按小组件不进编辑态
+  const hb = await page.getByTestId('widget-health').boundingBox();
+  await page.mouse.move(hb!.x + hb!.width / 2, hb!.y + hb!.height / 2);
+  await page.mouse.down(); await page.waitForTimeout(650); await page.mouse.up();
+  await expect(page.getByTestId('jiggle-done')).toHaveCount(0);
+  await expect(page.getByTestId('home-screen')).toBeVisible(); // 长按松手也不误开健康（click 抑制或无动作均可，但不能进 App）
+  // 长按图标进编辑后点小组件只退出编辑不打开
+  const icon = await page.getByTestId('app-clock').boundingBox();
+  await page.mouse.move(icon!.x + icon!.width / 2, icon!.y + icon!.height / 2);
+  await page.mouse.down(); await page.waitForTimeout(650); await page.mouse.up();
+  await expect(page.getByTestId('jiggle-done')).toBeVisible();
+  await page.getByTestId('widget-music').click();
+  await expect(page.getByTestId('jiggle-done')).toHaveCount(0);
+  await expect(page.getByTestId('home-screen')).toBeVisible();
+  await page.getByTestId('widget-health').click();
+  await expect(page.getByTestId('app-health')).toBeVisible();
+  await page.getByTestId('homebar').click();
+  // 小高度隐藏小组件防溢出，图标仍可用
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(page.getByTestId('widget-health')).toBeHidden();
+  await expect(page.getByTestId('app-clock')).toBeVisible();
+});
