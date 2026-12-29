@@ -306,3 +306,35 @@ describe('round19 barScale', () => {
     expect(barScale(NaN)).toBe('scaleX(0)');
   });
 });
+
+import { BACKUP_KEYS, buildBackup, serializeBackup, parseBackup, backupUsage, backupFileName, fmtBytes, MAX_IMPORT_BYTES } from '../../lib/backup';
+describe('round21 backup', () => {
+  it('export whitelist only, no lastRoute; usage utf8 bytes', () => {
+    const m = new Map([['phone18:notes', JSON.stringify([{ id: 'n1', title: '中文🎵', body: '', updated: '', updatedAt: 0 }])], ['phone18:lastRoute', '"#/home"'], ['phone18:settings', '{"theme":"dark"}'], ['phone18:weather', '坏{']]);
+    const b = buildBackup(k => m.get(k) ?? null, new Date(2026, 11, 29, 9, 5));
+    expect(b.app).toBe('phone18-concept-backup'); expect(b.version).toBe(1);
+    expect(Object.keys(b.data).sort()).toEqual(['notes', 'settings']); // 损坏块跳过、lastRoute 不导出
+    expect(BACKUP_KEYS).toHaveLength(18); expect(BACKUP_KEYS).not.toContain('lastRoute');
+    expect(backupFileName(new Date(2026, 11, 29, 9, 5))).toBe('phone18-backup-20261229-0905.json');
+    const u = backupUsage(k => m.get(k) ?? null);
+    expect(u.blocks).toBe(3); expect(u.bytes).toBeGreaterThan(JSON.stringify([...m.values()]).length); // UTF-8 字节>字符数
+    expect(fmtBytes(512)).toBe('512 B'); expect(fmtBytes(2048)).toBe('2.0 KB');
+  });
+  it('parse strict envelope, unknown/proto keys ignored, depth/size rejected', () => {
+    const good = serializeBackup(buildBackup(k => k === 'phone18:notes' ? '[]' : null));
+    const r = parseBackup(good); expect(r.ok).toBe(true); if (r.ok) { expect(r.entries).toEqual([['notes', '[]']]); expect(r.ignored).toBe(0); }
+    const evil = '{"app":"phone18-concept-backup","version":1,"data":{"notes":[],"__proto__":{"polluted":1},"constructor":{},"unknown":1}}';
+    const r2 = parseBackup(evil); expect(r2.ok).toBe(true);
+    if (r2.ok) { expect(r2.ignored).toBe(3); expect(r2.entries.map(e => e[0])).toEqual(['notes']); }
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(parseBackup('not json').ok).toBe(false);
+    expect(parseBackup('{"app":"x","version":1,"data":{}}').ok).toBe(false);
+    expect(parseBackup('{"app":"phone18-concept-backup","version":0,"data":{"notes":[]}}').ok).toBe(false);
+    expect(parseBackup('{"app":"phone18-concept-backup","version":2,"data":{"notes":[]}}').ok).toBe(false);
+    expect(parseBackup('{"app":"phone18-concept-backup","version":1,"data":[]}').ok).toBe(false);
+    expect(parseBackup('{"app":"phone18-concept-backup","version":1,"data":{"unknown":1}}').ok).toBe(false);
+    let deep: unknown = 1; for (let i = 0; i < 60; i++) deep = [deep];
+    expect(parseBackup(JSON.stringify({ app: 'phone18-concept-backup', version: 1, data: { notes: deep } })).ok).toBe(false);
+    expect(parseBackup('x'.repeat(MAX_IMPORT_BYTES + 1)).ok).toBe(false);
+  });
+});

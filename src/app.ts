@@ -18,6 +18,7 @@ import { normalizeHealth, defaultHealth, ensureToday, weekWindow, weekStats, rin
 import { normalizeWallet, defaultWallet, expiryStatus, sortedCards, fmtMoney, moneyLabel, KIND_META as WALLET_KIND, CARD_KINDS as WALLET_KINDS, CARDS_MAX, TXNS_MAX, BALANCE_MAX, type WalletState, type CardKind } from './lib/wallet';
 import { CATALOG, STORE_CATS, catalogById, normalizeStore, defaultStore, isInstalled, hasUpdate, updatesList, visibleApps, type StoreState, type StoreTab, type StoreCat, type StoreApp } from './lib/store';
 import { FILE_KINDS, FILE_QUOTA, KIND_META, fmtSize, utf8Bytes, validFileName, uniqueName, visibleFiles, storageUsed, trashUsed, type FileItem, type FileCat, type FileSort } from './lib/files';
+import { buildBackup, serializeBackup, parseBackup, backupUsage, backupFileName, fmtBytes, MAX_IMPORT_BYTES } from './lib/backup';
 
 interface Note { id: string; title: string; body: string; updated: string; updatedAt: number }
 interface CalEvent { id: string; date: string; title: string }
@@ -239,7 +240,9 @@ function deletePhotos(ids: number[]) { // 撤销只移除本次 addedIds，不�
   let undone = false;
   toast(`已删除 ${added.length} 张（模拟）`, { label: '撤销', fn: () => { if (undone) return; undone = true; S.gallery.deleted = S.gallery.deleted.filter(i => !added.includes(i)); render(); } });
 }
+let importing = false; // 导入写入后置位：任何 persist（render/tick/visibility/pagehide）不得用旧内存覆盖导入值
 function persist() {
+  if (importing) return;
   saveJSON(store, 'phone18:settings', settings); saveJSON(store, 'phone18:notifications', S.notifs);
   saveJSON(store, 'phone18:control-center', S.cc); saveJSON(store, 'phone18:gallery', S.gallery);
   saveJSON(store, 'phone18:notes', S.notes); saveJSON(store, 'phone18:calendar', S.events);
@@ -709,6 +712,11 @@ function appHTML(id: string): string {
       <input type="range" id="set-vol" min="0" max="100" value="${S.cc.vol}" data-vol aria-label="音量" aria-valuetext="${S.cc.vol}%">
       <p class="muted">与控制中心共用同一状态，任一处修改另一处同步（模拟）。</p></div>
       <div class="card"><b>存储</b><p class="muted">所有数据仅保存在本机浏览器（phone18: 命名空间）${store.persistent ? '' : '；当前 localStorage 不可用，本次状态不会保留'}。</p>
+      ${(() => { const u = backupUsage(k => store.get(k)); return `<p class="muted" data-testid="storage-usage">当前用量：${u.blocks} 个数据块 · 约 ${fmtBytes(u.bytes)}（不含页面路由，非浏览器配额）</p>`; })()}
+      <div class="seg" style="padding:0"><button data-backup-export data-testid="backup-export">导出备份</button>
+      <button data-backup-import data-testid="backup-import">导入备份</button></div>
+      <input type="file" accept=".json,application/json" data-backup-file data-testid="backup-file" class="sr" aria-label="选择备份文件" tabindex="-1">
+      <p class="muted">备份文件含本机全部模拟数据（备忘录、信息、邮件、健康、钱包尾号等），请妥善保管；导入会覆盖备份中包含的数据块。</p>
       <button class="primary" data-reset data-testid="reset-data">清空本地数据</button></div>
       <div class="card"><b>关于</b><p class="muted">Phone 18 Concept 是非官方概念设计，不代表任何真实产品、规格或发布信息，与任何厂商无关联。图标与图片均为自制 / 代码生成。</p></div>
       </div></div>`;
@@ -1108,7 +1116,9 @@ function render() {
     <button class="island ${S.overlay === 'island' ? 'expanded' : ''}" data-island data-testid="island" aria-label="灵动岛，当前 ${S.islandMode}">${islandLabel()}</button>
     ${overlayHTML()}${islandExpandedHTML()}${resetOpen ? `<div class="modal-wrap"><div class="modal" role="alertdialog" aria-modal="true" aria-label="清空确认" data-testid="reset-dialog"><h3>清空本地数据？</h3>
       <p class="muted">将清除本机全部本地模拟数据（系统设置、控制中心、通知与各应用数据、最近使用），恢复初始 Mock 并回到主屏。</p>
-      <button class="primary" data-confirm-reset>确认清空</button> <button data-cancel-reset>取消</button></div></div>` : ''}
+      <button class="primary" data-confirm-reset>确认清空</button> <button data-cancel-reset>取消</button></div></div>` : ''}${pendingImport ? `<div class="modal-wrap"><div class="modal" role="alertdialog" aria-modal="true" aria-label="导入确认" data-testid="import-dialog"><h3>导入备份？</h3>
+      <p class="muted">将覆盖备份中包含的 ${pendingImport.entries.length} 个数据块（文件约 ${fmtBytes(pendingImport.bytes)}${pendingImport.ignored ? `，忽略 ${pendingImport.ignored} 个未知项` : ''}），未包含的数据保持不变。导入后页面会刷新。</p>
+      <button class="primary" data-confirm-import data-testid="confirm-import">确认导入并覆盖</button> <button data-cancel-import>取消</button></div></div>` : ''}
     <button class="homebar ${onLight ? 'on-light' : ''}" data-homebar data-testid="homebar" aria-label="手势条：点击回主屏，上滑多任务"><i></i></button>
   </div></div></div>
   <aside class="panel glass spot" aria-label="控制面板"><h2>控制台</h2>
@@ -1256,6 +1266,7 @@ function requestIslandMode(mode: typeof S.islandMode) { // 滑切与模式按钮
   render();
 }
 let resetOpen = false; let resetTriggerSel = '';
+let pendingImport: { entries: [string, string][]; ignored: number; bytes: number } | null = null; // 解析通过待确认，取消不写不刷新
 let seeking = false; let shuffleHist: number[] = []; // 随机历史只存内存；关随机/点队列行时清空
 let lastMusicPersist = 0;
 function shuffleNext(auto: boolean): boolean { // 返回是否继续播放
@@ -1491,9 +1502,9 @@ function bind() {
     });
   }
   bindApps(root);
-  if (resetOpen) {
+  if (resetOpen || pendingImport) {
     const modal = $('.modal', root);
-    if (modal) { trapCleanup = trapFocus(modal); if (!modal.contains(document.activeElement)) $('[data-cancel-reset]', root)?.focus(); }
+    if (modal) { trapCleanup = trapFocus(modal); if (!modal.contains(document.activeElement)) $(resetOpen ? '[data-cancel-reset]' : '[data-cancel-import]', root)?.focus(); }
   } else if (S.overlay) {
     const sheet = $('.sheet, .switcher', root);
     if (sheet) {
@@ -1527,6 +1538,26 @@ function togglePlay() {
 function closeResetDialog() {
   if (!resetOpen) return; resetOpen = false; render();
   (resetTriggerSel ? $(resetTriggerSel) : null)?.focus(); // 触发按钮重建后按选择器重查
+}
+function closeImportDialog() {
+  if (!pendingImport) return; pendingImport = null; render();
+  $('[data-testid="backup-import"]')?.focus();
+}
+function applyImport() { // 原子写入：快照→逐 key 写（直写 localStorage 以感知配额失败）→任一失败回滚不刷新
+  if (!pendingImport || importing) return; // 防连点
+  const { entries } = pendingImport;
+  const snapshot = entries.map(([k]) => [k, store.get('phone18:' + k)] as [string, string | null]);
+  importing = true; // 先置位再写：期间 render/tick/visibility 的 persist 全部跳过，旧内存不覆盖导入值
+  try {
+    for (const [k, v] of entries) { if (store.persistent) localStorage.setItem('phone18:' + k, v); else store.set('phone18:' + k, v); }
+  } catch {
+    for (const [k, old] of snapshot) { try { if (old == null) store.remove('phone18:' + k); else if (store.persistent) localStorage.setItem('phone18:' + k, old); else store.set('phone18:' + k, old); } catch { /* 回滚尽力而为 */ } }
+    importing = false; pendingImport = null; render(); toast('导入失败（存储空间不足），已恢复原数据');
+    $('[data-testid="backup-import"]')?.focus();
+    return;
+  }
+  pendingImport = null;
+  location.reload(); // 靠既有载入校验逐块自愈脏值；importing 保持置位直到页面卸载
 }
 function hardReset() { // 清全部持久化 key + 内存态归零 + 回主屏，逐项列清单必然漏
   ['settings', 'notifications', 'control-center', 'gallery', 'notes', 'calendar', 'music', 'weather', 'recent', 'lastRoute', 'messages', 'calls', 'alarms', 'mail', 'maps', 'files', 'health', 'wallet', 'store'].forEach(k => store.remove('phone18:' + k));
@@ -1652,6 +1683,30 @@ function bindApps(root: HTMLElement) {
   });
   $('[data-cancel-reset]', root)?.addEventListener('click', closeResetDialog);
   $('[data-confirm-reset]', root)?.addEventListener('click', () => { resetOpen = false; hardReset(); });
+  // 数据备份：导出先 persist 刷最新内存态再读 store；导入解析→确认弹窗→原子写→刷新
+  $('[data-backup-export]', root)?.addEventListener('click', () => {
+    persist(); // 节流窗口内的最新状态（如音乐进度）先落盘，导出不落后
+    const text = serializeBackup(buildBackup(k => store.get(k)));
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const a = document.createElement('a'); a.href = url; a.download = backupFileName(); document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const size = new Blob([text]).size;
+    toast(size > MAX_IMPORT_BYTES ? `已导出备份（${fmtBytes(size)}，超过导入上限，导入时会被拒绝）` : `已导出备份（${fmtBytes(size)}）`);
+  });
+  const backupFile = $<HTMLInputElement>('[data-backup-file]', root);
+  $('[data-backup-import]', root)?.addEventListener('click', () => backupFile?.click());
+  backupFile?.addEventListener('change', async () => {
+    const f = backupFile.files?.[0]; backupFile.value = ''; // 清 value 允许重选同一文件；取消选择不触发 change
+    if (!f) return;
+    if (f.size > MAX_IMPORT_BYTES) { toast(`备份文件超过 ${fmtBytes(MAX_IMPORT_BYTES)} 上限`); return; } // 读入内存前预检
+    let text: string;
+    try { text = await f.text(); } catch { toast('读取备份文件失败'); return; }
+    const r = parseBackup(text);
+    if (!r.ok) { toast(r.error); return; } // 解析失败不弹确认、不写、不刷新
+    pendingImport = { entries: r.entries, ignored: r.ignored, bytes: r.bytes }; render();
+  });
+  $('[data-cancel-import]', root)?.addEventListener('click', closeImportDialog);
+  $('[data-confirm-import]', root)?.addEventListener('click', applyImport);
   // music
   $('[data-play]', root)?.addEventListener('click', togglePlay);
   const seekEl = $<HTMLInputElement>('[data-seek]', root);
@@ -2279,6 +2334,7 @@ export function init() {
   });
   addEventListener('keydown', e => { // 单一分发：重置弹窗 > 浮层 > 相册查看器 > 主屏
     if (resetOpen) { if (e.key === 'Escape') closeResetDialog(); return; }
+    if (pendingImport) { if (e.key === 'Escape') closeImportDialog(); return; } // 导入确认 Esc=取消，不写不刷新
     if (S.overlay) { if (e.key === 'Escape') setOverlay(''); return; }
     if (e.key === 'Escape' && S.screen === 'app' && S.app === 'messages' && msgThread) { // 输入框聚焦也回列表，草稿保留
       const backId = msgThread; msgThread = ''; render(); $(`[data-msg-thread="${backId}"]`)?.focus(); return; }

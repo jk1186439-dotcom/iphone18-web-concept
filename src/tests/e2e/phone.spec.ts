@@ -1688,3 +1688,45 @@ test('round20: landscape compact topbar, prefers-contrast vars, coarse-pointer i
   expect(fs).toBe('16px');
   await ctx.close();
 });
+
+test('round21: backup export content, usage, privacy note', async ({ page }) => {
+  await unlock(page); await openApp(page, 'settings');
+  await expect(page.getByTestId('storage-usage')).toContainText('个数据块');
+  await expect(page.getByTestId('app-settings')).toContainText('备份文件含本机全部模拟数据');
+  const dl = page.waitForEvent('download');
+  await page.getByTestId('backup-export').click();
+  const download = await dl;
+  expect(download.suggestedFilename()).toMatch(/^phone18-backup-\d{8}-\d{4}\.json$/);
+  const path = await download.path();
+  const fs = await import('node:fs');
+  const parsed = JSON.parse(fs.readFileSync(path!, 'utf8'));
+  expect(parsed.app).toBe('phone18-concept-backup'); expect(parsed.version).toBe(1);
+  expect(Object.keys(parsed.data)).toContain('notes');
+  expect(Object.keys(parsed.data)).not.toContain('lastRoute');
+  await expect(page.locator('.toast')).toContainText('已导出备份');
+});
+
+test('round21: import confirm/esc/invalid, overwrite + reload self-heal, proto ignored', async ({ page }) => {
+  await unlock(page); await openApp(page, 'settings');
+  const file = page.getByTestId('backup-file');
+  // 无效文件：toast、无确认弹窗、不写
+  await file.setInputFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('not json') });
+  await expect(page.locator('.toast')).toContainText('不是有效的 JSON');
+  await expect(page.getByTestId('import-dialog')).toHaveCount(0);
+  const backup = '{"app":"phone18-concept-backup","version":1,"exportedAt":"2026-12-29T00:00:00Z","data":{"notes":[{"id":"imp1","title":"导入的备忘","body":"x","updated":"","updatedAt":1}],"weather":{"city":"__proto__","unit":"C","offset":{},"updatedAt":0,"refreshCount":0},"__proto__":{"polluted":1},"unknown":1}}';
+  // Esc 取消：不写不刷新
+  await file.setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(backup) });
+  await expect(page.getByTestId('import-dialog')).toContainText('忽略 2 个未知项');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('import-dialog')).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('phone18:notes'))).not.toContain('imp1');
+  // 确认导入：覆盖+刷新，脏城市自愈回嘉兴，原型未污染
+  await file.setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from(backup) });
+  await expect(page.getByTestId('import-dialog')).toBeVisible();
+  await Promise.all([page.waitForEvent('load'), page.getByTestId('confirm-import').click()]);
+  await expect(page.getByTestId('app-settings')).toBeVisible();
+  const after = await page.evaluate(() => ({ notes: localStorage.getItem('phone18:notes') ?? '', weather: localStorage.getItem('phone18:weather') ?? '', polluted: ({} as Record<string, unknown>).polluted }));
+  expect(after.notes).toContain('导入的备忘');
+  expect(after.weather).toContain('嘉兴');
+  expect(after.polluted).toBeUndefined();
+});
