@@ -11,11 +11,11 @@ html[data-theme=dark] .wallpaper,html[data-theme=oled] .wallpaper{filter:brightn
 .panel{width:300px;border-radius:var(--radius);padding:20px}
 .panel h2{margin:0 0 6px;font-size:17px}.panel p{color:var(--muted);font-size:13px;line-height:1.6}
 .seg{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}.seg button{padding:8px 13px;border-radius:999px;background:var(--surface2);border:1px solid var(--line);font-size:13px}
-.seg button[aria-pressed=true]{background:var(--accent);color:#fff;border-color:transparent}
+.seg button[aria-pressed=true]{background:var(--accent);color:#fff;border-color:transparent;font-weight:700;box-shadow:inset 0 0 0 2px rgba(255,255,255,.65)} /* 选中非纯色差：字重+内圈 */
 .rowline{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px 0;border-top:1px solid var(--line);font-size:14px}
-.switch{width:52px;height:32px;min-width:52px;min-height:32px;border-radius:999px;background:#c7ccd6;position:relative;transition:background-color calc(var(--dur)*.94);flex:0 0 auto}
+.switch{width:52px;height:32px;min-width:52px;min-height:32px;border-radius:999px;background:#c7ccd6;box-shadow:inset 0 0 0 1px rgba(0,0,0,.28);position:relative;transition:background-color calc(var(--dur)*.94);flex:0 0 auto}
 .switch::after{content:"";position:absolute;top:3px;left:3px;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 2px 6px rgba(0,0,0,.25);transition:transform calc(var(--dur)*.94) var(--spring)}
-.switch[aria-checked=true]{background:#30d158}.switch[aria-checked=true]::after{left:23px}
+.switch[aria-checked=true]{background:#248a3d} /* 图形对比：对白 4.4（原 #30d158 仅 2.0） */.switch[aria-checked=true]::after{left:23px}
 .statusbar{position:absolute;top:0;left:0;right:0;height:52px;display:flex;justify-content:space-between;align-items:flex-end;padding:0 26px 4px;z-index:60;color:#fff;font-weight:700;font-size:14px;pointer-events:none}
 .statusbar.on-light{color:var(--text)}
 .statusbar .zones{position:absolute;inset:0;display:flex;pointer-events:auto}
@@ -33,4 +33,12 @@ html[data-theme=dark] .wallpaper,html[data-theme=oled] .wallpaper{filter:brightn
 @media(max-width:480px){.device{width:100vw;height:calc(100dvh - 104px);border-radius:0;padding:0;min-height:560px}.screen{border-radius:0}.device::before,.device::after{display:none}}
 .homebar:active{transform:translateX(-50%) scale(.98)}
 .island:active{transform:translateX(-50%) scale(.98)}
-@media(max-height:640px){.device{min-height:0;height:calc(100dvh - 96px)}.topbar{padding-top:8px}}
+@media(max-height:640px){.device{min-height:0;height:calc(100dvh - 58px)}.topbar{padding:6px 16px 0}.brand{font-size:16px}.brand small{display:none}.topbar .seg{display:none}.stage{padding-top:4px}} /* 横屏/小高度：顶栏收一行，主题/速度在设置页有备份入口 */
+
+/* 触控命中区外扩（视觉不变）：开关 ::before 纵扩至 44（::after 是旋钮）；岛仅向下扩不碰状态栏左右热区；homebar 仅上扩 2px 达 24 下限不侵 dock */
+.switch::before{content:"";position:absolute;inset:-6px 0}
+.island:not(.expanded)::after{content:"";position:absolute;left:0;right:0;top:0;bottom:-10px}
+.homebar::after{content:"";position:absolute;left:0;right:0;top:-2px;bottom:0}
+/* 滚动区底部留白：末尾内容可滚到 homebar 上方不被手势条拦截点击（round12 实测 map-start 被 homebar 盖住） */
+.scroll{scroll-padding-bottom:44px}
+.scroll::after{content:"";display:block;height:40px}

@@ -1619,3 +1619,72 @@ test('round19: undo toast pauses while undo button focused, resumes after blur',
   await page.clock.fastForward(7000); // 续跑剩余后到期消失
   await expect(page.locator('.toast')).toHaveCount(0);
 });
+
+test('round20: sr h1, expanded touch targets, contrast colors, scroll region keyboard', async ({ page }) => {
+  await expect(page.locator('h1.sr')).toHaveText('锁屏');
+  await unlock(page);
+  await expect(page.locator('h1.sr')).toHaveText('主屏幕');
+  // 徽标深红（白字 5.38）；搜索 pill 纵扩命中：点视觉框上方 5px 仍打开搜索
+  const badgeBg = await page.locator('.appicon .badge').first().evaluate(el => getComputedStyle(el).backgroundColor);
+  expect(badgeBg).toBe('rgb(215, 0, 21)');
+  const pill = await page.locator('.searchpill').boundingBox();
+  await page.mouse.click(pill!.x + pill!.width / 2, pill!.y - 5);
+  await expect(page.getByTestId('search-sheet')).toBeVisible();
+  await page.keyboard.press('Escape');
+  // 灵动岛仅向下扩：点岛下沿外 6px 打开岛浮层
+  const isl = await page.getByTestId('island').boundingBox();
+  await page.mouse.click(isl!.x + isl!.width / 2, isl!.y + isl!.height + 6);
+  await expect(page.getByTestId('island-sheet')).toBeVisible();
+  await page.keyboard.press('Escape');
+  // 设置：滚动区 region+tabindex、键盘滚动、开关纵扩命中、accent/开关绿对比色
+  await openApp(page, 'settings');
+  await expect(page.locator('h1')).toHaveCount(1);
+  const sc = page.locator('.scroll[role="region"]');
+  await expect(sc).toHaveAttribute('aria-label', '设置内容');
+  await expect(sc).toHaveAttribute('tabindex', '0');
+  await sc.focus();
+  await page.keyboard.press('PageDown');
+  await expect.poll(() => sc.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await sc.evaluate(el => { el.scrollTop = 0; }); // 回顶部，免开关被 apphead/状态栏盖住
+  const sw = page.locator('.appview [data-set-toggle="sound"]'); // 面板 aside 也有同名开关，限定 App 内
+  const before = await sw.getAttribute('aria-checked');
+  const swBox = await sw.boundingBox();
+  await page.mouse.click(swBox!.x + swBox!.width / 2, swBox!.y - 4); // 视觉框外 4px，::before 扩至 44
+  await expect(page.locator('.appview [data-set-toggle="sound"]')).toHaveAttribute('aria-checked', before === 'true' ? 'false' : 'true');
+  const segBg = await page.locator('.seg button[aria-pressed="true"]').first().evaluate(el => getComputedStyle(el).backgroundColor);
+  expect(segBg).toBe('rgb(0, 113, 227)'); // accent #0071e3
+  // 输入框键盘焦点圈恢复（文本框程序聚焦即匹配 :focus-visible）
+  await page.getByTestId('homebar').click(); await openApp(page, 'notes');
+  const input = page.locator('[data-note-search]');
+  await input.focus();
+  const outline = await input.evaluate(el => { const s = getComputedStyle(el); return `${s.outlineStyle} ${s.outlineWidth}`; });
+  expect(outline).toBe('solid 3px');
+  // 计算器运算符橙底深字
+  await page.getByTestId('homebar').click(); await openApp(page, 'calculator');
+  const opColor = await page.locator('.calc-grid .op').first().evaluate(el => getComputedStyle(el).color);
+  expect(opColor).toBe('rgb(17, 17, 17)');
+});
+
+test('round20: landscape compact topbar, prefers-contrast vars, coarse-pointer input 16px', async ({ page, browser }) => {
+  await unlock(page);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(page.locator('.topbar .seg')).toBeHidden();
+  await expect(page.locator('.brand small')).toBeHidden();
+  const devH = await page.locator('.device').evaluate(el => el.getBoundingClientRect().height);
+  expect(devH).toBeGreaterThan(320); // 390-58=332，旧公式仅 294
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await page.emulateMedia({ contrast: 'more' });
+  const muted = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--muted').trim());
+  expect(muted).toBe('#3d4654');
+  await page.emulateMedia({ contrast: null });
+  // 触屏（pointer:coarse）输入框 16px 防 iOS 聚焦放大
+  const ctx = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  const mp = await ctx.newPage();
+  await mp.goto('#/home');
+  await mp.evaluate(() => localStorage.clear());
+  await mp.reload();
+  await mp.getByTestId('app-notes').click();
+  const fs = await mp.locator('[data-note-search]').evaluate(el => getComputedStyle(el).fontSize);
+  expect(fs).toBe('16px');
+  await ctx.close();
+});

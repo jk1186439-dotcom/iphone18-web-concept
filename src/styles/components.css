@@ -19,7 +19,7 @@
 .page{position:absolute;inset:0;display:grid;grid-template-columns:repeat(4,1fr);align-content:start;gap:20px 8px;padding-top:14px;transition:transform calc(var(--dur)*1.56) var(--spring),opacity calc(var(--dur)*1.25)}
 .appicon{display:flex;flex-direction:column;align-items:center;gap:5px;color:#fff;font-size:11.5px;font-weight:600;text-shadow:0 1px 5px rgba(0,0,0,.45);position:relative;padding:2px 0}
 .appicon .tile{width:60px;height:60px;border-radius:16px;display:grid;place-items:center;font-size:29px;box-shadow:0 8px 18px rgba(0,0,0,.25),inset 0 1px 0 rgba(255,255,255,.5);position:relative;overflow:hidden}
-.appicon .badge{position:absolute;top:-5px;right:calc(50% - 36px);background:#ff3b30;color:#fff;border-radius:999px;font-size:11px;padding:1px 6px;z-index:2}
+.appicon .badge{position:absolute;top:-5px;right:calc(50% - 36px);background:#d70015;color:#fff;border-radius:999px;font-size:11px;padding:1px 6px;z-index:2}
 .jiggle .tile{animation:jiggle .28s ease-in-out infinite}
 .dots{display:flex;gap:2px;justify-content:center;padding:2px}.dots button{padding:10px 6px;display:grid;place-items:center;min-height:30px}.dots i{width:7px;height:7px;border-radius:50%;background:rgba(255,255,255,.45)}.dots i.on{background:#fff}
 .dock{border-radius:30px;display:grid;grid-template-columns:repeat(4,1fr);padding:11px 8px 5px}
@@ -33,13 +33,15 @@
 .listrow{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:13px 16px;border-bottom:1px solid var(--line);font-size:15px}
 .primary{background:var(--accent);color:#fff;border-radius:999px;padding:11px 20px;font-weight:700}
 .field{width:100%;border:1px solid var(--line);background:var(--surface2);border-radius:15px;padding:13px 15px;outline:none}
+.field:focus-visible{outline:3px solid var(--accent);outline-offset:1px;border-color:var(--accent)} /* 原 outline:none 吃掉键盘焦点圈 */
+@media (pointer:coarse){.field{font-size:16px}} /* iOS 聚焦 <16px 自动放大；桌面字号不变 */
 textarea.field{min-height:150px;resize:vertical;line-height:1.6}
 /* overlays */
 .scrim{position:absolute;inset:0;background:rgba(8,10,16,.34);z-index:90;animation:rise calc(var(--dur)*.78) both}
 .sheet{position:absolute;left:10px;right:10px;top:64px;z-index:95;border-radius:34px;padding:18px;color:var(--text);max-height:82%;overflow-y:auto;animation:rise var(--dur) var(--spring) both}
 .cc-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
 .cc-tile{border-radius:24px;background:var(--surface2);border:1px solid var(--line);min-height:76px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;font-size:12px;padding:8px 2px}
-.cc-tile .g{font-size:23px}.cc-tile small{font-size:10px;opacity:.75;line-height:1}.cc-tile[aria-pressed=true]{background:var(--accent);color:#fff}
+.cc-tile .g{font-size:23px}.cc-tile small{font-size:10px;opacity:.75;line-height:1}.cc-tile[aria-pressed=true]{background:var(--accent);color:#fff;box-shadow:inset 0 0 0 2px rgba(255,255,255,.65)}
 input[type=range]{width:100%;accent-color:var(--accent);height:44px}
 /* camera */
 .viewfinder{margin:0 14px;border-radius:28px;overflow:hidden;position:relative;aspect-ratio:3/4;background:#000}
@@ -73,14 +75,14 @@ input[type=range]{width:100%;accent-color:var(--accent);height:44px}
 /* calendar */
 .cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;padding:0 14px}
 .cal-grid button{aspect-ratio:1;border-radius:50%;font-size:14px;min-height:40px}
-.cal-grid button.today{background:#ff3b30;color:#fff;font-weight:800}
+.cal-grid button.today{background:#d70015;color:#fff;font-weight:800}
 .cal-grid button.sel{box-shadow:inset 0 0 0 2px var(--accent)}
 .cal-grid .dow{font-size:11px;color:var(--muted);text-align:center;padding:6px 0}
 /* calculator */
 .calc-out{text-align:right;padding:18px 24px 8px;font-size:56px;font-weight:300;min-height:96px;word-break:break-all}
 .calc-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:11px;padding:12px 18px}
 .calc-grid button{aspect-ratio:1;border-radius:50%;font-size:25px;background:var(--surface2);border:1px solid var(--line)}
-.calc-grid .op{background:#ff9f0a;color:#fff}.calc-grid .fn{background:#a5a5a5;color:#111}
+.calc-grid .op{background:#ff9f0a;color:#111} /* 橙底深字 9.19（白字仅 2.06，大字亦不达标） */.calc-grid .fn{background:#a5a5a5;color:#111}
 /* notes/browser */
 .note-card{text-align:left;width:calc(100% - 32px)}
 .addr{display:flex;gap:8px;padding:0 14px 10px}.addr input{flex:1}
@@ -107,7 +109,7 @@ button:disabled{opacity:.38}
 .thread-main{display:flex;align-items:center;gap:12px;flex:1;min-width:0;text-align:left;padding:12px 0}
 .avatar{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;color:#fff;font-weight:800;font-size:18px;flex:0 0 auto}
 .thread-preview{display:block;color:var(--muted);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.unread-dot{background:#ff3b30;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px;font-weight:700}
+.unread-dot{background:#d70015;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px;font-weight:700}
 .chat-log{flex:1;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:9px;overscroll-behavior:contain}
 .bubble{max-width:78%;padding:10px 14px;border-radius:20px;line-height:1.5;word-break:break-word;background:var(--surface2);border:1px solid var(--line);align-self:flex-start;border-bottom-left-radius:6px}
 .bubble.me{align-self:flex-end;background:var(--accent);color:#fff;border-color:transparent;border-bottom-left-radius:20px;border-bottom-right-radius:6px}
@@ -116,18 +118,18 @@ button:disabled{opacity:.38}
 .dial-num{text-align:center;font-size:34px;font-weight:600;min-height:52px;padding:10px 16px;word-break:break-all}
 .keypad{display:grid;grid-template-columns:repeat(3,1fr);gap:11px;padding:8px 34px 18px}
 .keypad button{aspect-ratio:1.35;border-radius:22px;font-size:24px;background:var(--surface2);border:1px solid var(--line)}
-.keypad .call-btn{grid-column:span 2;background:#34c759;color:#fff;font-weight:800;border-color:transparent}
+.keypad .call-btn{grid-column:span 2;background:#1f7a33;color:#fff;font-weight:800;border-color:transparent}
 /* maps */
 .mapbox{position:relative;pointer-events:none;margin:0 16px 12px;border-radius:24px;overflow:hidden;border:1px solid var(--line);aspect-ratio:1.15}
 .mapbox svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-.mappin{position:absolute;z-index:2;pointer-events:auto;transform:translate(-50%,-50%);width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,.92);font-size:19px;display:grid;place-items:center;box-shadow:0 2px 8px rgba(0,0,0,.22)}
+.mappin{position:absolute;z-index:2;pointer-events:auto;transform:translate(-50%,-50%);width:44px;height:44px;border-radius:50%;background:rgba(255,255,255,.92);font-size:19px;display:grid;place-items:center;box-shadow:0 2px 8px rgba(0,0,0,.22)}
 .mappin.sel{background:var(--accent);box-shadow:0 0 0 3px rgba(10,132,255,.4),0 2px 8px rgba(0,0,0,.25)}
 .map-me{position:absolute;z-index:1;pointer-events:none;width:16px;height:16px;border-radius:50%;background:#0a84ff;border:3px solid #fff;transform:translate(-50%,-50%);box-shadow:0 0 0 6px rgba(10,132,255,.25)}
 .nav-cur{background:var(--surface2);font-weight:700;border-radius:12px}
 .mappin:active{transform:translate(-50%,-50%) scale(.94)} /* 全局 button:active 的 scale 会覆盖 translate 定位致图钉跳位、click 落空 */
 
 .lock-more{margin-top:14px;width:100%;border-radius:999px;padding:9px 15px;color:#fff;font-size:13px;text-align:center}
-.rowbadge{margin-left:auto;background:#ff3b30;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}
+.rowbadge{margin-left:auto;background:#d70015;color:#fff;border-radius:999px;font-size:11px;padding:1px 7px}
 .cal-tile,.clock-tile{color:#fff}
 .appicon .cal-tile{flex-direction:column;gap:0}
 .cal-tile small{font-size:11px;font-weight:700;line-height:1.1}
@@ -137,3 +139,10 @@ button:disabled{opacity:.38}
 @media (max-width:520px){.sb-low{display:none}}
 
 html.eco .playing .disc-big{animation-duration:18s}html.eco .island .disc{animation-duration:6s} /* eco 唱片降速不消失，播放指示保留 */
+
+/* 触控命中区外扩至 44（视觉不变，仅纵向扩避免相邻横向串扰） */
+.searchpill,.dots button,.cal-grid button{position:relative}
+.searchpill::after{content:"";position:absolute;inset:-7px 0}
+.dots button::after{content:"";position:absolute;inset:-7px 0}
+.jiggle-done::after{content:"";position:absolute;inset:-5px 0}
+.cal-grid button::after{content:"";position:absolute;inset:-3px 0}

@@ -1,5 +1,13 @@
-:root{--speed:1;--dur:calc(320ms / var(--speed));--spring:cubic-bezier(.22,1.36,.36,1);--ease:cubic-bezier(.32,.72,.24,1);--radius:26px;--accent:#0a84ff;--accent2:#bf5af2}
-html[data-theme=light]{--page:#eef2f7;--surface:#ffffff;--surface2:#f2f4f8;--text:#14181f;--muted:#5b6472;--line:rgba(20,24,31,.09);--glass:rgba(255,255,255,.66);--shadow:0 24px 60px rgba(30,45,80,.18)}
-html[data-theme=dark]{--page:#11141a;--surface:#1c2028;--surface2:#262b35;--text:#f4f6fa;--muted:#a7b0bf;--line:rgba(255,255,255,.1);--glass:rgba(28,32,40,.66);--shadow:0 24px 60px rgba(0,0,0,.5)}
-html[data-theme=glass]{--page:#dfe9f5;--surface:rgba(255,255,255,.55);--surface2:rgba(255,255,255,.42);--text:#10151d;--muted:#435064;--line:rgba(255,255,255,.55);--glass:rgba(255,255,255,.38);--shadow:0 24px 60px rgba(40,70,130,.25)}
-html[data-theme=oled]{--page:#000;--surface:#050505;--surface2:#101010;--text:#fff;--muted:#9a9a9a;--line:rgba(255,255,255,.14);--glass:rgba(10,10,10,.72);--shadow:0 24px 60px rgba(0,0,0,.8)}
+:root{--speed:1;--dur:calc(320ms / var(--speed));--spring:cubic-bezier(.22,1.36,.36,1);--ease:cubic-bezier(.32,.72,.24,1);--radius:26px;--accent:#0071e3;--accent2:#bf5af2}
+html[data-theme=light]{--page:#eef2f7;--surface:#ffffff;--surface2:#f2f4f8;--text:#14181f;--muted:#5b6472;--line:rgba(20,24,31,.09);--glass:rgba(255,255,255,.66);--danger:#d70015;--shadow:0 24px 60px rgba(30,45,80,.18)}
+html[data-theme=dark]{--page:#11141a;--surface:#1c2028;--surface2:#262b35;--text:#f4f6fa;--muted:#a7b0bf;--line:rgba(255,255,255,.1);--glass:rgba(28,32,40,.66);--danger:#ff6961;--shadow:0 24px 60px rgba(0,0,0,.5)}
+html[data-theme=glass]{--page:#dfe9f5;--surface:rgba(255,255,255,.55);--surface2:rgba(255,255,255,.42);--text:#10151d;--muted:#435064;--line:rgba(255,255,255,.55);--glass:rgba(255,255,255,.38);--danger:#b00020;--shadow:0 24px 60px rgba(40,70,130,.25)}
+html[data-theme=oled]{--page:#000;--surface:#050505;--surface2:#101010;--text:#fff;--muted:#9a9a9a;--line:rgba(255,255,255,.14);--glass:rgba(10,10,10,.72);--danger:#ff6961;--shadow:0 24px 60px rgba(0,0,0,.8)}
+
+/* prefers-contrast: 变量覆盖层，后置于主题变量同 specificity 生效，不硬编码组件 */
+@media (prefers-contrast:more){
+html[data-theme=light]{--muted:#3d4654;--line:rgba(20,24,31,.38)}
+html[data-theme=dark]{--muted:#c9d2df;--line:rgba(255,255,255,.38)}
+html[data-theme=glass]{--muted:#2c3849;--line:rgba(16,21,29,.45)}
+html[data-theme=oled]{--muted:#c8c8c8;--line:rgba(255,255,255,.42)}
+}

@@ -303,7 +303,7 @@ function notifCard(n: Notif, clearable = false) {
   ${clearable ? `<button data-clear-notif="${n.id}" aria-label="清除通知 ${esc(n.title)}">✕</button>` : ''}</div>`;
 }
 function lockHTML() {
-  return `<div class="view"><div class="wallpaper" id="wall"></div><div class="lock" data-testid="lock-screen">
+  return `<div class="view"><div class="wallpaper" id="wall"></div><div class="lock" data-testid="lock-screen"><h1 class="sr">锁屏</h1>
     <div style="font-size:21px" aria-hidden="true">${S.unlocked ? '🔓' : '🔒'}</div>
     <div class="date">${todayStr()}</div><div class="clock" data-testid="lock-clock">${nowTime()}</div>
     <div class="wx" data-testid="lock-weather">${getCity().icon} ${S.weather.city} ${fmtT(cityTempC())}°${S.weather.unit} · ${getCity().cond}</div>
@@ -319,7 +319,7 @@ function homeHTML() {
       return `<button class="appicon rise" style="animation-delay:${i * 35}ms" data-app="${a.id}" data-testid="app-${a.id}" aria-label="${S.jiggle ? `${a.name}（编辑模式，点击退出编辑）` : `打开${a.name}${bd.n ? `，${bd.n} ${bd.unit}` : ''}`}">
       ${bd.n ? `<span class="badge pop" data-testid="${a.id}-badge">${badgeText(bd.n)}</span>` : ''}${tileFor(a)}<span>${a.name}</span></button>`; }).join('')}</div>`).join('');
   const dock = APPS.filter(a => a.dock);
-  return `<div class="view"><div class="wallpaper"></div><div class="home ${S.jiggle ? 'jiggle' : ''}" data-testid="home-screen">
+  return `<div class="view"><div class="wallpaper"></div><div class="home ${S.jiggle ? 'jiggle' : ''}" data-testid="home-screen"><h1 class="sr">主屏幕</h1>
     ${S.jiggle ? '<button class="jiggle-done glass" data-jiggle-done data-testid="jiggle-done">完成</button>' : ''}
     <div class="pages" id="pages">${pages}</div>
     <button class="searchpill glass" data-search>🔍 搜索</button>
@@ -372,8 +372,8 @@ function islandExpandedHTML() {
     <p class="muted">当前：${S.islandMode}。左右滑动灵动岛也可切换活动，点击收起。</p>
     ${S.islandMode === 'music' ? `<button class="primary" data-cc-play>${S.music.playing ? '⏸ 暂停' : '▶ 播放'} ${esc(TRACKS[S.music.track]!.title)}</button>` : ''}
     ${S.islandMode === 'timer' ? `<button class="primary" data-timer-reset>重置 5:00</button>` : ''}
-    ${callMeta ? `<button class="primary" data-end-call data-testid="island-end-call" style="background:#ff3b30">挂断 ${esc(callMeta.number)}</button>` : ''}
-    ${navState ? `<button class="primary" data-end-nav data-testid="island-end-nav" style="background:#ff3b30">结束导航（去${esc(placeById(navState.plan.placeId)!.name)}）</button>` : ''}</div>`;
+    ${callMeta ? `<button class="primary" data-end-call data-testid="island-end-call" style="background:#d70015">挂断 ${esc(callMeta.number)}</button>` : ''}
+    ${navState ? `<button class="primary" data-end-nav data-testid="island-end-nav" style="background:#d70015">结束导航（去${esc(placeById(navState.plan.placeId)!.name)}）</button>` : ''}</div>`;
 }
 
 let camMode = '照片', camZoom = 1, camFront = false;
@@ -813,7 +813,7 @@ function appHTML(id: string): string {
         <div style="font-size:54px" aria-hidden="true">📞</div>
         <b style="font-size:26px" data-testid="call-number">${esc(callMeta.number)}</b>
         <p class="muted">通话中（模拟，不拨打真实电话）· <span data-call-time data-testid="call-time">${fmtDur(S.callSec)}</span></p>
-        <button class="primary" data-end-call data-testid="end-call" style="background:#ff3b30;margin-top:18px">挂断</button>
+        <button class="primary" data-end-call data-testid="end-call" style="background:#d70015;margin-top:18px">挂断</button>
         <p class="muted">灵动岛同步显示通话时长，滑切离开通话也会挂断并记录。</p></div></div>`;
       return `<div class="appview" data-testid="app-phone">${appHead('电话')}
         <div class="scroll">
@@ -898,7 +898,7 @@ function appHTML(id: string): string {
       ${nav && navPlace && pr ? `<div class="card" data-testid="nav-card"><b>🧭 导航中：去${navPlace.name}</b>
         <p class="muted" style="margin:6px 0"><span data-nav-step>${esc(nav.plan.steps[pr.stepIdx]!.text)}</span> · 剩 <span data-nav-remain>${fmtDistance(pr.remainM)}</span> · ${TRAVEL_NAMES[nav.plan.mode]}</p>
         <div class="loadbar"><i data-nav-bar style="transform:${barScale((1 - pr.remainM / nav.plan.total) * 100)}"></i></div>
-        <button class="primary" data-end-nav data-testid="end-nav" style="background:#ff3b30;margin-top:10px">结束导航</button></div>` : ''}
+        <button class="primary" data-end-nav data-testid="end-nav" style="background:#d70015;margin-top:10px">结束导航</button></div>` : ''}
       <div style="padding:0 16px 6px"><input class="field" type="search" data-map-search data-testid="map-search" value="${esc(mapQuery)}" placeholder="搜索地点…" aria-label="搜索地点">
       <div data-map-meta>${mapMetaHTML()}</div></div>
       <div class="seg" style="padding:0 16px 8px" role="group" aria-label="地点分类">${MAP_CATS.map(c => `<button data-map-cat="${c}" aria-pressed="${mapCat === c}">${c}</button>`).join('')}</div>
@@ -973,7 +973,7 @@ function appHTML(id: string): string {
         <b>❤️ 心率</b> <span data-testid="health-heart">${day.heart ? day.heart + ' 次/分' : '未记录'}</span>
         <div class="seg" style="align-items:center"><input class="field" style="flex:1" type="number" inputmode="numeric" min="30" max="220" data-health-heart-input value="${esc(heartDraft)}" placeholder="30–220，空=未记录" aria-label="心率（次/分）" ${heartErr ? 'aria-invalid="true" aria-describedby="health-heart-err"' : ''}>
         <button data-health-act="heart-save" data-testid="health-heart-save">保存心率</button></div>
-        ${heartErr ? '<p id="health-heart-err" role="alert" style="color:#ff453a;margin:4px 0 0">心率须在 30–220 之间，或留空表示未记录</p>' : ''}</div>
+        ${heartErr ? '<p id="health-heart-err" role="alert" style="color:var(--danger);margin:4px 0 0">心率须在 30–220 之间，或留空表示未记录</p>' : ''}</div>
       <div class="card"><b>近 7 天步数</b> <span class="muted" data-testid="health-week">平均 ${stats.avg} 步 · 达标 ${stats.met} 天${stats.max ? ` · 最高 ${stats.max} 步` : ''}</span>
         <div role="img" aria-label="${esc(chartLabel)}" style="display:flex;align-items:flex-end;gap:8px;height:110px;margin-top:12px">
         ${win.map((d, i) => { const h = d ? Math.max(3, d.steps / barMax * 84) : 3; const met = d !== null && d.steps >= S.health.goal;
@@ -1016,7 +1016,7 @@ function appHTML(id: string): string {
         <div class="seg" role="group" aria-label="卡片类型">${WALLET_KINDS.map(k => `<button data-wallet-kind="${k}" aria-pressed="${walletDraft.kind === k}">${WALLET_KIND[k].icon} ${WALLET_KIND[k].label}</button>`).join('')}</div>
         <input class="field" data-wallet-code value="${esc(walletDraft.code)}" placeholder="尾号 4 位数字" aria-label="尾号 4 位数字" inputmode="numeric" maxlength="4" ${walletErr === 'code' ? 'aria-invalid="true" aria-describedby="wallet-err"' : ''}>
         <label class="muted" style="display:block;margin:10px 0 4px">有效期（可选）<input class="field" type="date" data-wallet-expiry value="${esc(walletDraft.expiry)}" aria-label="有效期（可选）" ${walletErr === 'expiry' ? 'aria-invalid="true" aria-describedby="wallet-err"' : ''}></label>
-        ${walletErr ? `<p id="wallet-err" role="alert" style="color:#ff453a;margin:6px 0">${walletErr === 'title' ? '请填写卡片名称' : walletErr === 'code' ? '尾号须为 4 位数字' : '有效期格式不正确'}</p>` : ''}
+        ${walletErr ? `<p id="wallet-err" role="alert" style="color:var(--danger);margin:6px 0">${walletErr === 'title' ? '请填写卡片名称' : walletErr === 'code' ? '尾号须为 4 位数字' : '有效期格式不正确'}</p>` : ''}
         <div class="seg"><button class="primary" data-wallet-add data-testid="wallet-add">添加</button>
         <button data-wallet-add-cancel>取消</button></div></div>` : ''}
       ${cards.length ? cards.map(c => { const ex = expiryStatus(c.expiry, today);
@@ -1295,6 +1295,9 @@ function closeTask(id: string) { // 上滑/按钮单一出口；撤销按锚点�
 }
 function bind() {
   const root = document.getElementById('app')!;
+  // 滚动区键盘可达：tabindex=0 可聚焦后方向键滚动；已有 role（邮件 tabpanel）不覆盖角色，aria-label 供读屏与 render 后焦点恢复重查
+  $$('.scroll', root).forEach(el => { el.setAttribute('tabindex', '0');
+    if (!el.getAttribute('role')) { el.setAttribute('role', 'region'); el.setAttribute('aria-label', `${$('.apphead h1', root)?.textContent || '应用'}内容`); } });
   $$('[data-theme]', root).forEach(b => b.addEventListener('click', () => { settings.theme = b.dataset.theme as Theme; blip(settings.sound); render(); toast('主题已切换'); }));
   $$('[data-speed]', root).forEach(b => b.addEventListener('click', () => { settings.speed = Number(b.dataset.speed); render(); }));
   $$('[data-set-toggle]', root).forEach(b => b.addEventListener('click', () => {
